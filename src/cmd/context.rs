@@ -45,6 +45,19 @@ pub fn run(
         }
     }
 
+    // Branch filtering: isolate branch-specific memories from other unmerged branches
+    if let Some(active_branch) = crate::cmd::hook::current_git_branch() {
+        if active_branch == "main" || active_branch == "master" {
+            docs.retain(|d| {
+                d.frontmatter.branch.as_deref().map_or(true, |b| b == "main" || b == "master")
+            });
+        } else {
+            docs.retain(|d| {
+                d.frontmatter.branch.as_deref().map_or(true, |b| b == "main" || b == "master" || b == active_branch)
+            });
+        }
+    }
+
     if let Some(q) = query {
         let q_tokens = tokenize(q);
         if !q_tokens.is_empty() {
@@ -319,6 +332,7 @@ mod tests {
                 timestamp: None,
                 name: None,
                 triggers: None,
+                branch: None,
             },
             content: "test".to_string(),
         };
@@ -332,6 +346,7 @@ mod tests {
                 timestamp: None,
                 name: None,
                 triggers: None,
+                branch: None,
             },
             content: "test".to_string(),
         };

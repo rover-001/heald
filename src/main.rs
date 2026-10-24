@@ -121,6 +121,22 @@ enum Commands {
     /// Manage global and local skills
     #[command(subcommand)]
     Skill(SkillCommands),
+    /// Manage Git hooks for branch-aware memory isolation
+    #[command(subcommand)]
+    Hook(cmd::hook::HookCommands),
+    /// Pre-implementation flight check: blame, coupled files, symbols, and hazards
+    Preflight {
+        paths: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Blackbox session replay and telemetry summary
+    Replay {
+        #[arg(short, long)]
+        limit: Option<usize>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Clone, Debug)]
@@ -193,6 +209,9 @@ fn main() {
         Commands::Map => cmd::map::run(),
         Commands::Mcp | Commands::Serve => cmd::mcp::run(),
         Commands::Skill(skill_cmd) => cmd::skill::run(skill_cmd),
+        Commands::Hook(hook_cmd) => cmd::hook::run(hook_cmd),
+        Commands::Preflight { paths, json } => cmd::preflight::run_preflight(paths, *json),
+        Commands::Replay { limit, json } => cmd::preflight::run_replay(*limit, *json),
     }
 }
 

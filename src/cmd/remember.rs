@@ -39,9 +39,19 @@ pub fn run(doc_type: &str, title: &str, body_opt: Option<&str>, tags_opt: Option
         String::new()
     };
 
+    let branch_yaml = if let Some(branch) = crate::cmd::hook::current_git_branch() {
+        if branch != "main" && branch != "master" {
+            format!("branch: \"{}\"\n", branch)
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
+
     let content = format!(
-        "---\ntype: {}\ntitle: \"{}\"\ntimestamp: {}\n{}---\n{}\n",
-        doc_type, title, timestamp, tags_yaml, body
+        "---\ntype: {}\ntitle: \"{}\"\ntimestamp: {}\n{}{}---\n{}\n",
+        doc_type, title, timestamp, tags_yaml, branch_yaml, body
     );
 
     let path = memory_dir.join(format!("{}.md", slug));

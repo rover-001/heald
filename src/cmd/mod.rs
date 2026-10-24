@@ -12,4 +12,6 @@ pub mod clean;
 pub mod learn;
 pub mod skill;
 pub mod drift;
+pub mod hook;
+pub mod preflight;
 pub mod mcp;

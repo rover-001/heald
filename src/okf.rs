@@ -15,6 +15,7 @@ pub struct Frontmatter {
     pub tags: Option<Vec<String>>,
     pub timestamp: Option<String>,
     pub triggers: Option<Vec<String>>,
+    pub branch: Option<String>,
 }
 
 fn default_type() -> String { "skill".to_string() }
@@ -39,6 +40,7 @@ impl Default for Frontmatter {
             tags: None,
             timestamp: None,
             triggers: None,
+            branch: None,
         }
     }
 }

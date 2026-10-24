@@ -540,5 +540,60 @@ fn test_symbol_drift_detection_and_fix() {
     let _ = fs::remove_file(test_file);
 }
 
+#[test]
+fn test_git_hook_lifecycle() {
+    let output_install = Command::new(get_bin())
+        .args(["hook", "install"])
+        .output()
+        .expect("failed to execute");
+    assert!(output_install.status.success());
+    let stdout_inst = String::from_utf8(output_install.stdout).unwrap();
+    assert!(stdout_inst.contains("Successfully installed"));
+
+    let output_status = Command::new(get_bin())
+        .args(["hook", "status"])
+        .output()
+        .expect("failed to execute");
+    assert!(output_status.status.success());
+    let stdout_stat = String::from_utf8(output_status.stdout).unwrap();
+    assert!(stdout_stat.contains("Active (Installed)"));
+
+    let output_uninstall = Command::new(get_bin())
+        .args(["hook", "uninstall"])
+        .output()
+        .expect("failed to execute");
+    assert!(output_uninstall.status.success());
+    let stdout_un = String::from_utf8(output_uninstall.stdout).unwrap();
+    assert!(stdout_un.contains("Uninstalled"));
+}
+
+#[test]
+fn test_preflight_command() {
+    let output = Command::new(get_bin())
+        .args(["preflight", "src/cmd/clean.rs"])
+        .output()
+        .expect("failed to execute");
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("Target File:   src/cmd/clean.rs"));
+    assert!(stdout.contains("Architecture:  Memory Consolidation & Clean"));
+    assert!(stdout.contains("Key Defined Symbols"));
+    assert!(stdout.contains("Safety Invariants & Hazards"));
+}
+
+#[test]
+fn test_replay_command() {
+    let output = Command::new(get_bin())
+        .args(["replay"])
+        .output()
+        .expect("failed to execute");
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("HEALD BLACKBOX SESSION REPLAY TELEMETRY"));
+    assert!(stdout.contains("Telemetry Status: Verified"));
+}
+
 
 
