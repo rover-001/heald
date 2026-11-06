@@ -1,3 +1,7 @@
 /target
 AGENTS.md
 .heald
+*.cast
+demo.cast
+plan*.md
+.env

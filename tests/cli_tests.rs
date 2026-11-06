@@ -253,6 +253,30 @@ fn test_mcp_server_stdio_interaction() {
         }
     });
 
+    let preflight_req = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 6,
+        "method": "tools/call",
+        "params": {
+            "name": "heald_preflight",
+            "arguments": {
+                "paths": ["src/main.rs", "src/okf.rs"]
+            }
+        }
+    });
+
+    let hook_req = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+            "name": "heald_hook",
+            "arguments": {
+                "action": "status"
+            }
+        }
+    });
+
     {
         let stdin = child.stdin.as_mut().unwrap();
         writeln!(stdin, "{}", serde_json::to_string(&init_req).unwrap()).unwrap();
@@ -260,6 +284,8 @@ fn test_mcp_server_stdio_interaction() {
         writeln!(stdin, "{}", serde_json::to_string(&remember_req).unwrap()).unwrap();
         writeln!(stdin, "{}", serde_json::to_string(&recall_req).unwrap()).unwrap();
         writeln!(stdin, "{}", serde_json::to_string(&finalize_req).unwrap()).unwrap();
+        writeln!(stdin, "{}", serde_json::to_string(&preflight_req).unwrap()).unwrap();
+        writeln!(stdin, "{}", serde_json::to_string(&hook_req).unwrap()).unwrap();
     }
 
     let output = child.wait_with_output().expect("failed to read output");
@@ -273,9 +299,13 @@ fn test_mcp_server_stdio_interaction() {
     assert!(stdout.contains("heald_blame"));
     assert!(stdout.contains("heald_doctor"));
     assert!(stdout.contains("heald_finalize"));
+    assert!(stdout.contains("heald_preflight"));
+    assert!(stdout.contains("heald_hook"));
     assert!(stdout.contains("Saved memory to"));
     assert!(stdout.contains("MCP Stdio Test Memory"));
     assert!(stdout.contains("Session finalized and logged successfully"));
+    assert!(stdout.contains("src/main.rs") && stdout.contains("src/okf.rs"));
+    assert!(stdout.contains("post_checkout_active"));
 }
 
 #[test]

@@ -542,12 +542,34 @@ pub fn synthesize_cluster(
         }
     }
 
+    let mut custom_tags = Vec::new();
+    let domain_slug = domain.to_lowercase().replace(' ', "-");
+    for (_, doc) in docs {
+        if let Some(tags) = &doc.frontmatter.tags {
+            for tag in tags {
+                let t = tag.trim();
+                if !t.is_empty()
+                    && t != "consolidated"
+                    && t != domain_slug
+                    && !custom_tags.contains(&t.to_string())
+                {
+                    custom_tags.push(t.to_string());
+                }
+            }
+        }
+    }
+
+    let mut tags_str = format!("consolidated, \"{}\"", domain_slug);
+    for t in custom_tags {
+        tags_str.push_str(&format!(", \"{}\"", t));
+    }
+
     let mut body = String::new();
     body.push_str(&format!(
-        "---\ntype: decision\ntitle: \"{}\"\ntimestamp: {}\ntags: [consolidated, \"{}\"]\n---\n\n",
+        "---\ntype: decision\ntitle: \"{}\"\ntimestamp: {}\ntags: [{}]\n---\n\n",
         title,
         latest_timestamp,
-        domain.to_lowercase().replace(' ', "-")
+        tags_str
     ));
 
     body.push_str(&format!("# {}\n\n", title));

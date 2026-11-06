@@ -49,11 +49,11 @@ pub fn run(
     if let Some(active_branch) = crate::cmd::hook::current_git_branch() {
         if active_branch == "main" || active_branch == "master" {
             docs.retain(|d| {
-                d.frontmatter.branch.as_deref().map_or(true, |b| b == "main" || b == "master")
+                d.frontmatter.branch.as_deref().is_none_or(|b| b == "main" || b == "master")
             });
         } else {
             docs.retain(|d| {
-                d.frontmatter.branch.as_deref().map_or(true, |b| b == "main" || b == "master" || b == active_branch)
+                d.frontmatter.branch.as_deref().is_none_or(|b| b == "main" || b == "master" || b == active_branch)
             });
         }
     }

@@ -49,7 +49,7 @@ fn pick_best_location<'a>(
             (score, loc)
         })
         .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    scored.sort_by_key(|a| std::cmp::Reverse(a.0));
     scored[0].1
 }
 
@@ -98,11 +98,10 @@ pub fn detect_drift(local_base: &Path, project_root: &Path) -> Vec<DriftItem> {
     let mut all_files_on_disk: HashSet<String> = HashSet::new();
     let walker = ignore::WalkBuilder::new(project_root).hidden(false).build();
     for entry in walker.flatten() {
-        if entry.path().is_file() {
-            if let Ok(rel) = entry.path().strip_prefix(project_root) {
+        if entry.path().is_file()
+            && let Ok(rel) = entry.path().strip_prefix(project_root) {
                 all_files_on_disk.insert(normalize_path(&rel.to_string_lossy()));
             }
-        }
     }
 
     // 2. Read all memory documents
@@ -248,8 +247,8 @@ pub fn detect_drift(local_base: &Path, project_root: &Path) -> Vec<DriftItem> {
                     let norm = normalize_path(&ref_path);
                     if all_files_on_disk.contains(&norm) {
                         let file_syms = symbols_by_file.get(&norm);
-                        if let Some(s) = file_syms {
-                            if !s.contains(symbol_name) {
+                        if let Some(s) = file_syms
+                            && !s.contains(symbol_name) {
                                 // Symbol does not exist in the referenced file
                                 if let Some(locs) = symbols_by_name.get(symbol_name) {
                                     let best = pick_best_location(symbol_name, locs);
@@ -271,7 +270,6 @@ pub fn detect_drift(local_base: &Path, project_root: &Path) -> Vec<DriftItem> {
                                     }
                                 }
                             }
-                        }
                     }
                 }
             }
@@ -322,28 +320,24 @@ pub fn run(fix: bool, json_output: bool) {
         println!("• {} In '{}{}' (Title: \"{}\")", tag, item.doc_file, loc_str, item.doc_title);
         println!("  {}", item.message);
 
-        if let Some(fix_target) = &item.suggested_fix {
-            if let Some(old) = &item.old_target {
+        if let Some(fix_target) = &item.suggested_fix
+            && let Some(old) = &item.old_target {
                 println!("  Suggested fix: replace `{}` -> `{}`", old, fix_target);
             }
-        }
 
-        if fix {
-            if let (Some(old), Some(new_val)) = (&item.old_target, &item.suggested_fix) {
+        if fix
+            && let (Some(old), Some(new_val)) = (&item.old_target, &item.suggested_fix) {
                 let doc_path = local_base.join("memory").join(&item.doc_file);
-                if doc_path.exists() {
-                    if let Ok(content) = fs::read_to_string(&doc_path) {
-                        if content.contains(old) {
+                if doc_path.exists()
+                    && let Ok(content) = fs::read_to_string(&doc_path)
+                        && content.contains(old) {
                             let updated = content.replace(old, new_val);
                             if fs::write(&doc_path, updated).is_ok() {
                                 println!("  ✓ Auto-patched reference in {}", item.doc_file);
                                 fixed_count += 1;
                             }
                         }
-                    }
-                }
             }
-        }
         println!();
     }
 

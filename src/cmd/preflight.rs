@@ -40,14 +40,9 @@ pub struct SessionReplayReport {
     pub telemetry_status: String,
 }
 
-pub fn run_preflight(paths: &[String], json: bool) {
+pub fn generate_preflight_reports(paths: &[String]) -> Vec<PreflightReport> {
     let local_base = Path::new(".heald");
     let project_root = std::env::current_dir().unwrap_or_default();
-
-    if paths.is_empty() {
-        eprintln!("Usage: heald preflight <file_path> [more_paths...]");
-        std::process::exit(1);
-    }
 
     let docs = get_memory_docs(local_base);
     let kb = crate::cmd::learn::scan_codebase(&project_root);
@@ -133,6 +128,17 @@ pub fn run_preflight(paths: &[String], json: bool) {
         });
     }
 
+    reports
+}
+
+pub fn run_preflight(paths: &[String], json: bool) {
+    if paths.is_empty() {
+        eprintln!("Usage: heald preflight <file_path> [more_paths...]");
+        std::process::exit(1);
+    }
+
+    let reports = generate_preflight_reports(paths);
+
     if json {
         println!("{}", serde_json::to_string_pretty(&reports).unwrap());
         return;
@@ -181,7 +187,7 @@ pub fn run_preflight(paths: &[String], json: bool) {
     }
 }
 
-pub fn run_replay(limit: Option<usize>, json: bool) {
+pub fn build_session_replay_report(limit: Option<usize>) -> SessionReplayReport {
     let local_base = Path::new(".heald");
     let project_root = std::env::current_dir().unwrap_or_default();
 
@@ -191,8 +197,8 @@ pub fn run_replay(limit: Option<usize>, json: bool) {
         .args(["status", "--porcelain"])
         .output();
 
-    if let Ok(out) = status_output {
-        if out.status.success() {
+    if let Ok(out) = status_output
+        && out.status.success() {
             for line in String::from_utf8_lossy(&out.stdout).lines() {
                 if line.len() >= 3 {
                     let path = line[3..].trim();
@@ -202,15 +208,14 @@ pub fn run_replay(limit: Option<usize>, json: bool) {
                 }
             }
         }
-    }
 
     // Fallback: check git diff HEAD~1 if uncommitted list is empty
     if modified_files.is_empty() {
         let diff_output = std::process::Command::new("git")
             .args(["diff", "--name-only", "HEAD~1"])
             .output();
-        if let Ok(out) = diff_output {
-            if out.status.success() {
+        if let Ok(out) = diff_output
+            && out.status.success() {
                 for line in String::from_utf8_lossy(&out.stdout).lines() {
                     let trimmed = line.trim();
                     if !trimmed.is_empty() && !trimmed.starts_with(".heald") && !modified_files.contains(&trimmed.to_string()) {
@@ -218,7 +223,6 @@ pub fn run_replay(limit: Option<usize>, json: bool) {
                     }
                 }
             }
-        }
     }
 
     // 2. Map affected features
@@ -241,8 +245,8 @@ pub fn run_replay(limit: Option<usize>, json: bool) {
     // 3. Read recent session summaries from log.md
     let log_path = local_base.join("memory").join("log.md");
     let mut recent_summaries = Vec::new();
-    if log_path.exists() {
-        if let Ok(content) = fs::read_to_string(&log_path) {
+    if log_path.exists()
+        && let Ok(content) = fs::read_to_string(&log_path) {
             let limit_n = limit.unwrap_or(3);
             let mut entries: Vec<String> = content
                 .split("\n## ")
@@ -252,15 +256,18 @@ pub fn run_replay(limit: Option<usize>, json: bool) {
             entries.reverse();
             recent_summaries = entries.into_iter().take(limit_n).collect();
         }
-    }
 
-    let report = SessionReplayReport {
+    SessionReplayReport {
         modified_files: modified_files.clone(),
         affected_features: affected_features.into_iter().collect(),
         relevant_decisions: relevant_decisions.into_iter().collect(),
         recent_session_summaries: recent_summaries,
         telemetry_status: "Verified (Clean Blackbox Flight Record)".to_string(),
-    };
+    }
+}
+
+pub fn run_replay(limit: Option<usize>, json: bool) {
+    let report = build_session_replay_report(limit);
 
     if json {
         println!("{}", serde_json::to_string_pretty(&report).unwrap());

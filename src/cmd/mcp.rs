@@ -348,16 +348,20 @@ fn get_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "heald_preflight",
-            "description": "Pre-implementation flight check: past decisions, blast radius, symbols, and hazards before modifying a file.",
+            "description": "Pre-implementation flight check: past decisions, blast radius, symbols, and hazards before modifying files.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "path": {
                         "type": "string",
                         "description": "File path to run pre-flight check on."
+                    },
+                    "paths": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional list of file paths to run multi-file preflight check on."
                     }
-                },
-                "required": ["path"]
+                }
             }
         }),
         json!({
@@ -369,6 +373,20 @@ fn get_tool_definitions() -> Vec<Value> {
                     "limit": {
                         "type": "integer",
                         "description": "Number of recent session logs to inspect."
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "heald_hook",
+            "description": "Inspect or manage Git hooks for branch-aware memory context isolation.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "description": "Action to perform: 'status' (default), 'install', or 'uninstall'.",
+                        "enum": ["status", "install", "uninstall"]
                     }
                 }
             }
@@ -435,12 +453,30 @@ pub fn handle_tool_call(name: &str, args: &Value) -> Result<String, String> {
             mcp_drift(fix)
         }
         "heald_preflight" => {
-            let path = args.get("path").and_then(|v| v.as_str()).ok_or("Missing required 'path'")?;
-            mcp_preflight(path)
+            let mut paths_vec = Vec::new();
+            let mut single_item = false;
+            if let Some(paths) = args.get("paths").and_then(|v| v.as_array()) {
+                for p in paths {
+                    if let Some(s) = p.as_str() {
+                        paths_vec.push(s.to_string());
+                    }
+                }
+            } else if let Some(path) = args.get("path").and_then(|v| v.as_str()) {
+                paths_vec.push(path.to_string());
+                single_item = true;
+            }
+            if paths_vec.is_empty() {
+                return Err("Missing required 'path' or 'paths'".to_string());
+            }
+            mcp_preflight(&paths_vec, single_item)
         }
         "heald_replay" => {
             let limit = args.get("limit").and_then(|v| v.as_u64()).map(|l| l as usize);
             mcp_replay(limit)
+        }
+        "heald_hook" => {
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("status");
+            mcp_hook(action)
         }
         other => Err(format!("Unknown tool: {}", other)),
     }
@@ -858,110 +894,27 @@ fn check_doctor_dir(dir: &Path, issues: &mut Vec<String>) {
     }
 }
 
-fn mcp_preflight(path: &str) -> Result<String, String> {
-    let local_base = Path::new(".heald");
-    let project_root = std::env::current_dir().unwrap_or_default();
-    let norm = crate::xref::normalize_path(path);
-    let file_path = project_root.join(&norm);
-    let exists = file_path.exists();
-    let content = if exists {
-        std::fs::read_to_string(&file_path).unwrap_or_default()
+fn mcp_preflight(paths: &[String], single_item: bool) -> Result<String, String> {
+    let reports = crate::cmd::preflight::generate_preflight_reports(paths);
+    if single_item && reports.len() == 1 {
+        serde_json::to_string_pretty(&reports[0]).map_err(|e| e.to_string())
     } else {
-        String::new()
-    };
-    let layer = crate::cmd::learn::classify_layer(&norm).to_string();
-    let feature = crate::cmd::learn::detect_file_feature(&norm, &content).to_string();
-    let docs = crate::xref::get_memory_docs(local_base);
-    let refs = crate::xref::find_references(&docs, &norm);
-    let kb = crate::cmd::learn::scan_codebase(&project_root);
-    let coupled_files: Vec<String> = kb
-        .features
-        .iter()
-        .find(|f| f.name == feature)
-        .map(|f| {
-            f.files
-                .iter()
-                .filter(|fl| fl.path != norm)
-                .map(|fl| fl.path.clone())
-                .take(5)
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let ext = Path::new(&norm).extension().and_then(|e| e.to_str()).unwrap_or("");
-    let symbols = crate::cmd::learn::extract_symbols(&content, ext);
-
-    let report = crate::cmd::preflight::PreflightReport {
-        target_file: norm,
-        exists_on_disk: exists,
-        architectural_layer: layer,
-        feature_domain: feature,
-        past_decisions: refs.into_iter().map(|r| crate::cmd::preflight::DecisionBrief {
-            title: r.title,
-            date: r.timestamp,
-            snippet: r.snippet,
-            doc_file: r.doc_filename,
-        }).collect(),
-        coupled_files,
-        exported_symbols: symbols.into_iter().take(6).map(|s| crate::cmd::preflight::SymbolBrief {
-            name: s.name,
-            kind: s.kind,
-            line: s.line,
-        }).collect(),
-        active_hazards: vec![
-            "Zero-regression policy: verify all existing caller invariants before modifying".to_string(),
-        ],
-    };
-
-    serde_json::to_string_pretty(&report).map_err(|e| e.to_string())
+        serde_json::to_string_pretty(&reports).map_err(|e| e.to_string())
+    }
 }
 
 fn mcp_replay(limit: Option<usize>) -> Result<String, String> {
-    let mut modified_files = Vec::new();
-    let status_output = std::process::Command::new("git")
-        .args(["status", "--porcelain"])
-        .output();
-    if let Ok(out) = status_output {
-        if out.status.success() {
-            for line in String::from_utf8_lossy(&out.stdout).lines() {
-                if line.len() >= 3 {
-                    let path = line[3..].trim();
-                    if !path.starts_with(".heald") && !modified_files.contains(&path.to_string()) {
-                        modified_files.push(path.to_string());
-                    }
-                }
-            }
-        }
-    }
-    let local_base = Path::new(".heald");
-    let docs = crate::xref::get_memory_docs(local_base);
-    let mut relevant_decisions = std::collections::HashSet::new();
-    for f in &modified_files {
-        for r in crate::xref::find_references(&docs, f) {
-            relevant_decisions.insert(r.title);
-        }
-    }
+    let report = crate::cmd::preflight::build_session_replay_report(limit);
+    serde_json::to_string_pretty(&report).map_err(|e| e.to_string())
+}
 
-    let log_path = local_base.join("memory").join("log.md");
-    let mut recent_summaries = Vec::new();
-    if log_path.exists() {
-        if let Ok(content) = std::fs::read_to_string(&log_path) {
-            let limit_n = limit.unwrap_or(3);
-            let mut entries: Vec<String> = content
-                .split("\n## ")
-                .filter(|s| !s.trim().is_empty())
-                .map(|s| s.trim().to_string())
-                .collect();
-            entries.reverse();
-            recent_summaries = entries.into_iter().take(limit_n).collect();
+fn mcp_hook(action: &str) -> Result<String, String> {
+    match action {
+        "install" => crate::cmd::hook::install(),
+        "uninstall" => crate::cmd::hook::uninstall(),
+        _ => {
+            let status = crate::cmd::hook::get_status_info()?;
+            serde_json::to_string_pretty(&status).map_err(|e| e.to_string())
         }
     }
-
-    let report = serde_json::json!({
-        "modified_files": modified_files,
-        "relevant_decisions": relevant_decisions.into_iter().collect::<Vec<_>>(),
-        "recent_summaries": recent_summaries,
-        "telemetry_status": "Verified (Clean Blackbox Flight Record)"
-    });
-    Ok(serde_json::to_string_pretty(&report).unwrap())
 }

@@ -71,80 +71,73 @@ if command -v heald >/dev/null 2>&1; then
 fi
 "#;
 
-pub fn install_hooks() {
-    let hooks_dir = match get_hooks_dir() {
-        Ok(dir) => dir,
-        Err(e) => {
-            eprintln!("Error: {}", e);
-            std::process::exit(1);
-        }
-    };
-
+pub fn install() -> Result<String, String> {
+    let hooks_dir = get_hooks_dir()?;
     let post_checkout_path = hooks_dir.join("post-checkout");
     let pre_commit_path = hooks_dir.join("pre-commit");
 
-    // Write post-checkout hook
-    if let Err(e) = fs::write(&post_checkout_path, POST_CHECKOUT_SCRIPT) {
-        eprintln!("Failed to write post-checkout hook: {}", e);
-        std::process::exit(1);
-    }
+    fs::write(&post_checkout_path, POST_CHECKOUT_SCRIPT)
+        .map_err(|e| format!("Failed to write post-checkout hook: {}", e))?;
     set_executable(&post_checkout_path);
 
-    // Write pre-commit hook
-    if let Err(e) = fs::write(&pre_commit_path, PRE_COMMIT_SCRIPT) {
-        eprintln!("Failed to write pre-commit hook: {}", e);
-        std::process::exit(1);
-    }
+    fs::write(&pre_commit_path, PRE_COMMIT_SCRIPT)
+        .map_err(|e| format!("Failed to write pre-commit hook: {}", e))?;
     set_executable(&pre_commit_path);
 
-    println!("✓ Successfully installed Heald Git hooks in {}:", hooks_dir.display());
-    println!("  • post-checkout: Auto-syncs branch memory context on checkout");
-    println!("  • pre-commit: Runs integrity and symbol drift validation before commit");
+    Ok(format!("Successfully installed Heald Git hooks in {}", hooks_dir.display()))
 }
 
-pub fn uninstall_hooks() {
-    let hooks_dir = match get_hooks_dir() {
-        Ok(dir) => dir,
+pub fn install_hooks() {
+    match install() {
+        Ok(msg) => {
+            println!("✓ {}", msg);
+            println!("  • post-checkout: Auto-syncs branch memory context on checkout");
+            println!("  • pre-commit: Runs integrity and symbol drift validation before commit");
+        }
         Err(e) => {
             eprintln!("Error: {}", e);
             std::process::exit(1);
         }
-    };
+    }
+}
 
+pub fn uninstall() -> Result<String, String> {
+    let hooks_dir = get_hooks_dir()?;
     let post_checkout_path = hooks_dir.join("post-checkout");
     let pre_commit_path = hooks_dir.join("pre-commit");
 
     let mut removed = 0;
-    if post_checkout_path.exists() {
-        if let Ok(c) = fs::read_to_string(&post_checkout_path) {
-            if c.contains("Heald Git Hook") {
+    if post_checkout_path.exists()
+        && let Ok(c) = fs::read_to_string(&post_checkout_path)
+            && c.contains("Heald Git Hook") {
                 let _ = fs::remove_file(&post_checkout_path);
                 removed += 1;
             }
-        }
-    }
 
-    if pre_commit_path.exists() {
-        if let Ok(c) = fs::read_to_string(&pre_commit_path) {
-            if c.contains("Heald Git Hook") {
+    if pre_commit_path.exists()
+        && let Ok(c) = fs::read_to_string(&pre_commit_path)
+            && c.contains("Heald Git Hook") {
                 let _ = fs::remove_file(&pre_commit_path);
                 removed += 1;
             }
-        }
-    }
 
-    println!("✓ Uninstalled {} Heald Git hook(s).", removed);
+    Ok(format!("Uninstalled {} Heald Git hook(s).", removed))
 }
 
-pub fn show_status() {
-    let hooks_dir = match get_hooks_dir() {
-        Ok(dir) => dir,
-        Err(e) => {
-            println!("Git hooks: Disabled ({})", e);
-            return;
+pub fn uninstall_hooks() {
+    match uninstall() {
+        Ok(msg) => {
+            println!("✓ {}", msg);
         }
-    };
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            std::process::exit(1);
+        }
+    }
+}
 
+pub fn get_status_info() -> Result<serde_json::Value, String> {
+    let hooks_dir = get_hooks_dir()?;
     let post_checkout_path = hooks_dir.join("post-checkout");
     let pre_commit_path = hooks_dir.join("pre-commit");
 
@@ -155,30 +148,52 @@ pub fn show_status() {
         && fs::read_to_string(&pre_commit_path)
             .is_ok_and(|c| c.contains("Heald Git Hook"));
 
-    println!("=== Heald Git Hook Status ===");
-    println!("• post-checkout hook: {}", if pc_active { "Active (Installed)" } else { "Not installed" });
-    println!("• pre-commit hook:    {}", if pr_active { "Active (Installed)" } else { "Not installed" });
-
-    if let Some(branch) = current_git_branch() {
-        println!("• Current Git branch: {}", branch);
+    let branch = current_git_branch();
+    let branch_docs_count = if let Some(ref b) = branch {
         let local_base = Path::new(".heald");
         let docs = crate::xref::get_memory_docs(local_base);
-        let branch_docs_count = docs
-            .iter()
-            .filter(|(_, d)| d.frontmatter.branch.as_deref() == Some(&branch))
-            .count();
-        println!("• Memory docs bound to this branch: {}", branch_docs_count);
+        docs.iter()
+            .filter(|(_, d)| d.frontmatter.branch.as_deref() == Some(b.as_str()))
+            .count()
+    } else {
+        0
+    };
+
+    Ok(serde_json::json!({
+        "post_checkout_active": pc_active,
+        "pre_commit_active": pr_active,
+        "git_branch": branch,
+        "branch_memory_docs_count": branch_docs_count
+    }))
+}
+
+pub fn show_status() {
+    match get_status_info() {
+        Ok(info) => {
+            println!("=== Heald Git Hook Status ===");
+            let pc = info.get("post_checkout_active").and_then(|v| v.as_bool()).unwrap_or(false);
+            let pr = info.get("pre_commit_active").and_then(|v| v.as_bool()).unwrap_or(false);
+            println!("• post-checkout hook: {}", if pc { "Active (Installed)" } else { "Not installed" });
+            println!("• pre-commit hook:    {}", if pr { "Active (Installed)" } else { "Not installed" });
+            if let Some(b) = info.get("git_branch").and_then(|v| v.as_str()) {
+                println!("• Current Git branch: {}", b);
+                let count = info.get("branch_memory_docs_count").and_then(|v| v.as_u64()).unwrap_or(0);
+                println!("• Memory docs bound to this branch: {}", count);
+            }
+        }
+        Err(e) => {
+            println!("Git hooks: Disabled ({})", e);
+        }
     }
 }
 
 pub fn handle_on_checkout(_prev_head: Option<&str>, _new_head: Option<&str>, flag: Option<&str>) {
     // Only handle branch checkouts (flag == "1")
-    if flag == Some("1") || flag.is_none() {
-        if let Some(branch) = current_git_branch() {
+    if (flag == Some("1") || flag.is_none())
+        && let Some(branch) = current_git_branch() {
             println!("Heald: Switched to branch '{}'. Synchronizing memory routing...", branch);
             crate::cmd::sync::run(None, true);
         }
-    }
 }
 
 #[cfg(unix)]
