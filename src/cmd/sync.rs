@@ -4,8 +4,13 @@ pub fn run(harness: Option<&str>, all: bool) {
     let local_base = std::env::current_dir().unwrap_or_default().join(".heald");
     let global_base = dirs::home_dir().unwrap_or_default().join(".heald");
 
-    let mut rules_docs = load_all_docs(&global_base.join("rules"));
-    rules_docs.extend(load_all_docs(&local_base.join("rules")));
+    // Global rules are universal; local rules belong to the current project only.
+    // Never mix project-local rules into ~/.heald/AGENTS.md — every harness reads
+    // that file from every project, so doing so leaks one project's rules into another.
+    let global_rules = load_all_docs(&global_base.join("rules"));
+    let local_rules = load_all_docs(&local_base.join("rules"));
+    let mut rules_docs = global_rules.clone();
+    rules_docs.extend(local_rules.clone());
 
     let mut skills_docs = load_all_docs(&global_base.join("skills"));
     skills_docs.extend(load_all_docs(&local_base.join("skills")));
@@ -16,7 +21,7 @@ pub fn run(harness: Option<&str>, all: bool) {
 
     // Always regenerate the global ~/.heald/AGENTS.md — the one canonical reference
     // that every AI agent's global config points at.
-    sync_global_agents_md(&global_base, &rules_docs, &skills_docs, &routing_table);
+    sync_global_agents_md(&global_base, &global_rules, &skills_docs, &routing_table);
 
     // Locally: just write one AGENTS.md in the project root.
     // No CLAUDE.md, no .cursor/ scatter, no .hermes/ — those are handled globally by init.

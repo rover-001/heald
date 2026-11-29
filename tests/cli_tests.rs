@@ -613,6 +613,44 @@ fn test_preflight_command() {
 }
 
 #[test]
+fn test_sync_does_not_leak_project_rules_into_global_agents_md() {
+    // Isolate HOME so the real ~/.heald/AGENTS.md is never touched.
+    let root = std::env::temp_dir().join(format!("heald-sync-isolation-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let home = root.join("home");
+    let project = root.join("project-a");
+    fs::create_dir_all(home.join(".heald/rules")).unwrap();
+    fs::create_dir_all(project.join(".heald/rules")).unwrap();
+
+    fs::write(
+        home.join(".heald/rules/universal.md"),
+        "---\ntype: rule\ntitle: Universal Rule\n---\nUNIVERSAL_RULE_MARKER\n",
+    ).unwrap();
+    fs::write(
+        project.join(".heald/rules/local.md"),
+        "---\ntype: rule\ntitle: Project Local Rule\n---\nPROJECT_LOCAL_RULE_MARKER\n",
+    ).unwrap();
+
+    let output = Command::new(get_bin())
+        .args(["sync"])
+        .current_dir(&project)
+        .env("HOME", &home)
+        .output()
+        .expect("failed to execute");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+
+    let global = fs::read_to_string(home.join(".heald/AGENTS.md")).unwrap();
+    let local = fs::read_to_string(project.join("AGENTS.md")).unwrap();
+
+    assert!(global.contains("UNIVERSAL_RULE_MARKER"));
+    assert!(!global.contains("PROJECT_LOCAL_RULE_MARKER"), "project rule leaked into global AGENTS.md");
+    assert!(local.contains("UNIVERSAL_RULE_MARKER"));
+    assert!(local.contains("PROJECT_LOCAL_RULE_MARKER"));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn test_replay_command() {
     let output = Command::new(get_bin())
         .args(["replay"])
