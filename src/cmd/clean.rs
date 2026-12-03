@@ -567,9 +567,7 @@ pub fn synthesize_cluster(
     let mut body = String::new();
     body.push_str(&format!(
         "---\ntype: decision\ntitle: \"{}\"\ntimestamp: {}\ntags: [{}]\n---\n\n",
-        title,
-        latest_timestamp,
-        tags_str
+        title, latest_timestamp, tags_str
     ));
 
     body.push_str(&format!("# {}\n\n", title));

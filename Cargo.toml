@@ -1,11 +1,10 @@
 [package]
 name = "heald"
-version = "0.4.7"
+version = "0.5.0"
 edition = "2024"
 description = "One memory. Every AI agent. A single-binary CLI that keeps Antigravity, Claude Code, Cursor, Hermes, and Codex all reading from the same rules and project memory."
 license = "MIT"
 repository = "https://github.com/Parth3930/heald"
-homepage = "https://github.com/Parth3930/heald"
 documentation = "https://github.com/Parth3930/heald#readme"
 readme = "README.md"
 keywords = ["ai", "agent", "memory", "context", "llm"]
@@ -23,7 +22,6 @@ clap = { version = "4.5", features = ["derive"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_yaml = "0.9"
 chrono = { version = "0.4", features = ["serde"] }
-toml = "0.8"
 regex = "1.10"
 dirs = "6.0.0"
 walkdir = "2.5.0"

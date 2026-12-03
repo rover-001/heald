@@ -29,10 +29,7 @@ pub struct SymbolLocation {
     pub kind: String,
 }
 
-fn pick_best_location<'a>(
-    symbol: &str,
-    locs: &'a [SymbolLocation],
-) -> &'a SymbolLocation {
+fn pick_best_location<'a>(symbol: &str, locs: &'a [SymbolLocation]) -> &'a SymbolLocation {
     let mut scored: Vec<(i32, &'a SymbolLocation)> = locs
         .iter()
         .map(|loc| {
@@ -55,23 +52,25 @@ fn pick_best_location<'a>(
 
 const IGNORED_IDENTIFIERS: &[&str] = &[
     "true", "false", "bool", "usize", "isize", "u8", "u16", "u32", "u64", "u128", "i8", "i16",
-    "i32", "i64", "i128", "f32", "f64", "str", "String", "Vec", "Option", "Result", "None",
-    "Some", "Ok", "Err", "Box", "Arc", "Rc", "Self", "self", "let", "mut", "pub", "fn", "struct",
-    "enum", "impl", "trait", "async", "await", "return", "type", "decision", "rule", "learning",
-    "heald", "cargo", "test", "todo", "fixme", "pinned", "json", "yaml", "toml", "md", "mdc",
-    "sh", "bash", "zsh", "fish", "path", "file", "index", "log", "git", "cli", "mcp", "api",
-    "auth", "db", "ui", "ux", "get", "set", "run", "all", "yes", "no", "main", "init", "sync",
-    "clean", "compact", "forget", "blame", "map", "doctor", "learn", "skill", "context",
+    "i32", "i64", "i128", "f32", "f64", "str", "String", "Vec", "Option", "Result", "None", "Some",
+    "Ok", "Err", "Box", "Arc", "Rc", "Self", "self", "let", "mut", "pub", "fn", "struct", "enum",
+    "impl", "trait", "async", "await", "return", "type", "decision", "rule", "learning", "heald",
+    "cargo", "test", "todo", "fixme", "pinned", "json", "yaml", "toml", "md", "mdc", "sh", "bash",
+    "zsh", "fish", "path", "file", "index", "log", "git", "cli", "mcp", "api", "auth", "db", "ui",
+    "ux", "get", "set", "run", "all", "yes", "no", "main", "init", "sync", "clean", "compact",
+    "forget", "blame", "map", "doctor", "learn", "skill", "context",
 ];
 
 pub fn detect_drift(local_base: &Path, project_root: &Path) -> Vec<DriftItem> {
     let mut items = Vec::new();
 
-    // 1. Scan codebase symbols using learn engine
-    let kb = crate::cmd::learn::scan_codebase(project_root);
+    // 1. Load or refresh codebase symbols using learn engine
+    let kb = crate::cmd::learn::load_or_refresh_knowledge(project_root, local_base);
 
     let mut symbols_by_name: HashMap<String, Vec<SymbolLocation>> = HashMap::new();
     let mut symbols_by_file: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut symbols_ranges_by_file: HashMap<String, HashMap<String, (usize, usize)>> =
+        HashMap::new();
     let mut existing_code_files: HashSet<String> = HashSet::new();
 
     for feat in &kb.features {
@@ -79,9 +78,14 @@ pub fn detect_drift(local_base: &Path, project_root: &Path) -> Vec<DriftItem> {
             let norm_path = normalize_path(&file.path);
             existing_code_files.insert(norm_path.clone());
             let file_syms = symbols_by_file.entry(norm_path.clone()).or_default();
+            let file_ranges = symbols_ranges_by_file.entry(norm_path.clone()).or_default();
 
             for sym in &file.symbols {
                 file_syms.insert(sym.name.clone());
+                file_ranges.insert(
+                    sym.name.clone(),
+                    (sym.line, sym.end_line.unwrap_or(sym.line)),
+                );
                 symbols_by_name
                     .entry(sym.name.clone())
                     .or_default()
@@ -99,9 +103,10 @@ pub fn detect_drift(local_base: &Path, project_root: &Path) -> Vec<DriftItem> {
     let walker = ignore::WalkBuilder::new(project_root).hidden(false).build();
     for entry in walker.flatten() {
         if entry.path().is_file()
-            && let Ok(rel) = entry.path().strip_prefix(project_root) {
-                all_files_on_disk.insert(normalize_path(&rel.to_string_lossy()));
-            }
+            && let Ok(rel) = entry.path().strip_prefix(project_root)
+        {
+            all_files_on_disk.insert(normalize_path(&rel.to_string_lossy()));
+        }
     }
 
     // 2. Read all memory documents
@@ -109,6 +114,8 @@ pub fn detect_drift(local_base: &Path, project_root: &Path) -> Vec<DriftItem> {
 
     let scoped_regex =
         regex::Regex::new(r"([a-zA-Z0-9_\-\./\\]+\.[a-zA-Z0-9_\-]+)::([a-zA-Z0-9_]+)").unwrap();
+    let line_ref_regex =
+        regex::Regex::new(r"([a-zA-Z0-9_\-\./\\]+\.[a-zA-Z0-9_\-]+)(?::|#L)(\d+)").unwrap();
     let backtick_regex = regex::Regex::new(r"`([a-zA-Z0-9_]+)(?:\(\))?`").unwrap();
 
     let ignored_set: HashSet<&str> = IGNORED_IDENTIFIERS.iter().copied().collect();
@@ -248,13 +255,14 @@ pub fn detect_drift(local_base: &Path, project_root: &Path) -> Vec<DriftItem> {
                     if all_files_on_disk.contains(&norm) {
                         let file_syms = symbols_by_file.get(&norm);
                         if let Some(s) = file_syms
-                            && !s.contains(symbol_name) {
-                                // Symbol does not exist in the referenced file
-                                if let Some(locs) = symbols_by_name.get(symbol_name) {
-                                    let best = pick_best_location(symbol_name, locs);
-                                    let key = format!("moved:{}:{}", doc_filename, symbol_name);
-                                    if seen_doc_issues.insert(key) {
-                                        items.push(DriftItem {
+                            && !s.contains(symbol_name)
+                        {
+                            // Symbol does not exist in the referenced file
+                            if let Some(locs) = symbols_by_name.get(symbol_name) {
+                                let best = pick_best_location(symbol_name, locs);
+                                let key = format!("moved:{}:{}", doc_filename, symbol_name);
+                                if seen_doc_issues.insert(key) {
+                                    items.push(DriftItem {
                                             doc_file: doc_filename.clone(),
                                             doc_title: doc_title.clone(),
                                             symbol: symbol_name.to_string(),
@@ -267,9 +275,86 @@ pub fn detect_drift(local_base: &Path, project_root: &Path) -> Vec<DriftItem> {
                                             suggested_fix: Some(best.file.clone()),
                                             line_in_doc: Some(line_num),
                                         });
-                                    }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            // C. Check line-number references (`file.rs:123` or `file.rs#L123`)
+            for cap in line_ref_regex.captures_iter(line) {
+                let norm_file = normalize_path(&cap[1]);
+                if let Ok(ref_line) = cap[2].parse::<usize>()
+                    && all_files_on_disk.contains(&norm_file)
+                {
+                    let full_path = project_root.join(&norm_file);
+                    let line_count = fs::read_to_string(&full_path)
+                        .map(|c| c.lines().count())
+                        .unwrap_or(0);
+                    if ref_line == 0 || ref_line > line_count {
+                        let key = format!("badline:{}:{}:{}", doc_filename, norm_file, ref_line);
+                        if seen_doc_issues.insert(key) {
+                            items.push(DriftItem {
+                                doc_file: doc_filename.clone(),
+                                doc_title: doc_title.clone(),
+                                symbol: format!("{}:{}", norm_file, ref_line),
+                                issue_type: DriftIssueType::SymbolMissing,
+                                message: format!(
+                                    "Line reference `{}:{}` is out of bounds (file has {} lines)",
+                                    norm_file, ref_line, line_count
+                                ),
+                                old_target: Some(format!("{}:{}", norm_file, ref_line)),
+                                suggested_fix: None,
+                                line_in_doc: Some(line_num),
+                            });
+                        }
+                    } else if let Some(ranges) = symbols_ranges_by_file.get(&norm_file) {
+                        // If a backticked symbol on this line exists in that file, verify ref_line is in its range
+                        for bcap in backtick_regex.captures_iter(line) {
+                            let sym_name = &bcap[1];
+                            if let Some(&(start, end)) = ranges.get(sym_name)
+                                && (ref_line < start || ref_line > end)
+                            {
+                                let key =
+                                    format!("movedline:{}:{}:{}", doc_filename, sym_name, ref_line);
+                                if seen_doc_issues.insert(key) {
+                                    items.push(DriftItem {
+                                        doc_file: doc_filename.clone(),
+                                        doc_title: doc_title.clone(),
+                                        symbol: sym_name.to_string(),
+                                        issue_type: DriftIssueType::SymbolMoved,
+                                        message: format!(
+                                            "Symbol `{}` in `{}` moved from line {} to L{}-L{}",
+                                            sym_name, norm_file, ref_line, start, end
+                                        ),
+                                        old_target: Some(format!("{}:{}", norm_file, ref_line)),
+                                        suggested_fix: Some(format!("{}:{}", norm_file, start)),
+                                        line_in_doc: Some(line_num),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // D. Check standalone orphan file paths (consistent with `heald doctor`)
+            for ref_path in crate::xref::extract_referenced_paths(line) {
+                let norm = normalize_path(&ref_path);
+                if !all_files_on_disk.contains(&norm) {
+                    let key = format!("orphan:{}:{}", doc_filename, norm);
+                    if seen_doc_issues.insert(key) {
+                        items.push(DriftItem {
+                            doc_file: doc_filename.clone(),
+                            doc_title: doc_title.clone(),
+                            symbol: norm.clone(),
+                            issue_type: DriftIssueType::OrphanPath,
+                            message: format!("Referenced path `{}` does not exist on disk", norm),
+                            old_target: Some(norm),
+                            suggested_fix: None,
+                            line_in_doc: Some(line_num),
+                        });
                     }
                 }
             }
@@ -317,27 +402,31 @@ pub fn run(fix: bool, json_output: bool) {
             .line_in_doc
             .map(|l| format!(":{}", l))
             .unwrap_or_default();
-        println!("• {} In '{}{}' (Title: \"{}\")", tag, item.doc_file, loc_str, item.doc_title);
+        println!(
+            "• {} In '{}{}' (Title: \"{}\")",
+            tag, item.doc_file, loc_str, item.doc_title
+        );
         println!("  {}", item.message);
 
         if let Some(fix_target) = &item.suggested_fix
-            && let Some(old) = &item.old_target {
-                println!("  Suggested fix: replace `{}` -> `{}`", old, fix_target);
-            }
+            && let Some(old) = &item.old_target
+        {
+            println!("  Suggested fix: replace `{}` -> `{}`", old, fix_target);
+        }
 
-        if fix
-            && let (Some(old), Some(new_val)) = (&item.old_target, &item.suggested_fix) {
-                let doc_path = local_base.join("memory").join(&item.doc_file);
-                if doc_path.exists()
-                    && let Ok(content) = fs::read_to_string(&doc_path)
-                        && content.contains(old) {
-                            let updated = content.replace(old, new_val);
-                            if fs::write(&doc_path, updated).is_ok() {
-                                println!("  ✓ Auto-patched reference in {}", item.doc_file);
-                                fixed_count += 1;
-                            }
-                        }
+        if fix && let (Some(old), Some(new_val)) = (&item.old_target, &item.suggested_fix) {
+            let doc_path = local_base.join("memory").join(&item.doc_file);
+            if doc_path.exists()
+                && let Ok(content) = fs::read_to_string(&doc_path)
+                && content.contains(old)
+            {
+                let updated = content.replace(old, new_val);
+                if fs::write(&doc_path, updated).is_ok() {
+                    println!("  ✓ Auto-patched reference in {}", item.doc_file);
+                    fixed_count += 1;
+                }
             }
+        }
         println!();
     }
 

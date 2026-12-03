@@ -16,16 +16,38 @@ pub struct Frontmatter {
     pub timestamp: Option<String>,
     pub triggers: Option<Vec<String>>,
     pub branch: Option<String>,
+    pub kind: Option<String>,
+    pub project: Option<String>,
 }
 
-fn default_type() -> String { "skill".to_string() }
+fn default_type() -> String {
+    "skill".to_string()
+}
 
 impl Frontmatter {
     /// Returns the best available title: `title` > `name` > type.
     pub fn effective_title(&self) -> &str {
-        self.title.as_deref()
+        self.title
+            .as_deref()
             .or(self.name.as_deref())
             .unwrap_or(&self.r#type)
+    }
+
+    /// Returns true if this document is a test fixture or scoped to a different project.
+    pub fn is_excluded_for_project(&self, current_project: Option<&str>) -> bool {
+        if self
+            .kind
+            .as_deref()
+            .is_some_and(|k| k.eq_ignore_ascii_case("fixture"))
+        {
+            return true;
+        }
+        if let (Some(doc_proj), Some(cur_proj)) = (self.project.as_deref(), current_project)
+            && !doc_proj.eq_ignore_ascii_case(cur_proj)
+        {
+            return true;
+        }
+        false
     }
 }
 
@@ -41,10 +63,11 @@ impl Default for Frontmatter {
             timestamp: None,
             triggers: None,
             branch: None,
+            kind: None,
+            project: None,
         }
     }
 }
-
 
 #[derive(Debug, Clone)]
 pub struct Document {
@@ -58,13 +81,13 @@ impl Document {
         if !content_norm.starts_with("---\n") {
             return Err("Missing YAML frontmatter".into());
         }
-        
+
         if let Some(idx) = content_norm[4..].find("\n---\n") {
             let frontmatter_str = &content_norm[4..idx + 4];
             let content_str = content_norm[idx + 4 + 5..].trim_start();
             let frontmatter: Frontmatter = serde_yaml::from_str(frontmatter_str)
                 .map_err(|e| format!("Invalid YAML frontmatter: {}", e))?;
-                
+
             Ok(Self {
                 frontmatter,
                 content: content_str.to_string(),
@@ -79,7 +102,7 @@ impl Document {
             };
             let frontmatter: Frontmatter = serde_yaml::from_str(frontmatter_str)
                 .map_err(|e| format!("Invalid YAML frontmatter: {}", e))?;
-                
+
             Ok(Self {
                 frontmatter,
                 content: content_str.to_string(),
@@ -90,8 +113,8 @@ impl Document {
     }
 
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self, String> {
-        let content = std::fs::read_to_string(path)
-            .map_err(|e| format!("Failed to read file: {}", e))?;
+        let content =
+            std::fs::read_to_string(path).map_err(|e| format!("Failed to read file: {}", e))?;
         Self::parse(&content)
     }
 }
@@ -123,4 +146,3 @@ mod tests {
         assert!(parsed.is_err());
     }
 }
-

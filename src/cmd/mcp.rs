@@ -1,7 +1,7 @@
 use crate::okf::Document;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
@@ -13,7 +13,6 @@ struct JsonRpcRequest {
     method: String,
     params: Option<Value>,
 }
-
 
 #[derive(Debug, Serialize)]
 struct JsonRpcResponse {
@@ -191,8 +190,46 @@ pub fn run() {
 fn get_tool_definitions() -> Vec<Value> {
     vec![
         json!({
+            "name": "heald_prime",
+            "description": "Emit a compact (~300-500 token) session-start card with build/test/lint commands and key project invariants.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        }),
+        json!({
+            "name": "heald_locate",
+            "description": "Locate exact file paths, start-end line ranges, signatures, and docstrings for a symbol or query.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Symbol name, file path, or keyword to locate."
+                    }
+                },
+                "required": ["query"]
+            }
+        }),
+        json!({
+            "name": "heald_context",
+            "description": "Retrieve task-filtered project memories, decisions, and code navigation within a token budget.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Optional keyword or query to filter memories." },
+                    "task": { "type": "string", "description": "Current goal or task description for intent-aware context slicing." },
+                    "intent": { "type": "string", "description": "Alternative alias for task/goal intent." },
+                    "budget": { "type": "integer", "description": "Maximum token budget (defaults to 2000 tokens / 8000 chars; 1 token ≈ 4 chars)." },
+                    "compact": { "type": "boolean", "description": "Return ultra-condensed token-efficient summaries." },
+                    "strict_intent": { "type": "boolean", "description": "Strictly slice context to matching decisions and drop unrelated documents." },
+                    "strict": { "type": "boolean", "description": "Alias for strict_intent." }
+                }
+            }
+        }),
+        json!({
             "name": "heald_recall",
-            "description": "Retrieve project memories, decisions, and manifest assembled within a token/char budget.",
+            "description": "Retrieve project memories, decisions, and code navigation assembled within a token budget.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -210,15 +247,19 @@ fn get_tool_definitions() -> Vec<Value> {
                     },
                     "budget": {
                         "type": "integer",
-                        "description": "Maximum character budget (defaults to ~32000 chars / 8000 tokens)."
+                        "description": "Maximum token budget (defaults to 2000 tokens / 8000 chars; 1 token ≈ 4 chars)."
                     },
                     "compact": {
                         "type": "boolean",
                         "description": "Return ultra-condensed token-efficient summaries instead of full document bodies."
                     },
-                    "strict": {
+                    "strict_intent": {
                         "type": "boolean",
                         "description": "Strictly slice context to only matching decisions and drop unrelated documents."
+                    },
+                    "strict": {
+                        "type": "boolean",
+                        "description": "Alias for strict_intent."
                     }
                 }
             }
@@ -390,62 +431,112 @@ fn get_tool_definitions() -> Vec<Value> {
                     }
                 }
             }
-        })
+        }),
     ]
 }
 
 pub fn handle_tool_call(name: &str, args: &Value) -> Result<String, String> {
     match name {
-        "heald_recall" => {
+        "heald_prime" => {
+            let root = std::env::current_dir().unwrap_or_default();
+            let local_base = root.join(".heald");
+            Ok(crate::cmd::prime::build_prime_card(&root, &local_base))
+        }
+        "heald_locate" => {
+            let query = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing required 'query'")?;
+            let root = std::env::current_dir().unwrap_or_default();
+            let local_base = root.join(".heald");
+            Ok(crate::cmd::learn::locate_symbol(&root, &local_base, query))
+        }
+        "heald_recall" | "heald_context" => {
             let query = args.get("query").and_then(|v| v.as_str());
             let task = args.get("task").and_then(|v| v.as_str());
             let intent = args.get("intent").and_then(|v| v.as_str());
-            let budget = args.get("budget").and_then(|v| v.as_u64()).map(|b| b as usize);
-            let compact = args.get("compact").and_then(|v| v.as_bool()).unwrap_or(false);
-            let strict = args.get("strict").and_then(|v| v.as_bool()).unwrap_or(false);
+            let budget = args
+                .get("budget")
+                .and_then(|v| v.as_u64())
+                .map(|b| b as usize);
+            let compact = args
+                .get("compact")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let strict = args
+                .get("strict_intent")
+                .or_else(|| args.get("strict"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             let effective_query = task.or(intent).or(query);
             let is_intent = strict || task.is_some() || intent.is_some();
             recall_memory(effective_query, budget, compact, is_intent)
         }
         "heald_remember" => {
-            let doc_type = args.get("type").and_then(|v| v.as_str()).unwrap_or("decision");
-            let title = args.get("title").and_then(|v| v.as_str()).ok_or("Missing required 'title'")?;
-            let body = args.get("body").and_then(|v| v.as_str()).ok_or("Missing required 'body'")?;
-            let tags: Option<Vec<String>> = args.get("tags").and_then(|v| v.as_array()).map(|arr| {
-                arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()
-            });
+            let doc_type = args
+                .get("type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("decision");
+            let title = args
+                .get("title")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing required 'title'")?;
+            let body = args
+                .get("body")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing required 'body'")?;
+            let tags: Option<Vec<String>> =
+                args.get("tags").and_then(|v| v.as_array()).map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                        .collect()
+                });
 
             remember_memory(doc_type, title, body, tags.as_deref())
         }
         "heald_forget" => {
-            let query = args.get("query").and_then(|v| v.as_str()).ok_or("Missing required 'query'")?;
+            let query = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing required 'query'")?;
             forget_memory(query)
         }
-        "heald_map" => {
-            get_repo_map()
-        }
+        "heald_map" => get_repo_map(),
         "heald_blame" => {
-            let path = args.get("path").and_then(|v| v.as_str()).ok_or("Missing required 'path'")?;
+            let path = args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing required 'path'")?;
             blame_path(path)
         }
-        "heald_doctor" => {
-            run_doctor_checks()
-        }
+        "heald_doctor" => run_doctor_checks(),
         "heald_learn" => {
             let query = args.get("query").and_then(|v| v.as_str());
             let scan = args.get("scan").and_then(|v| v.as_bool()).unwrap_or(false);
-            let record = args.get("record").and_then(|v| v.as_bool()).unwrap_or(false);
+            let record = args
+                .get("record")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             let feature = args.get("feature").and_then(|v| v.as_str());
             let notes = args.get("notes").and_then(|v| v.as_str());
             mcp_learn(query, scan, record, feature, notes)
         }
         "heald_clean" => {
-            let dry_run = args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
-            let threshold = args.get("threshold").and_then(|v| v.as_u64()).map(|t| t as usize);
+            let dry_run = args
+                .get("dry_run")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let threshold = args
+                .get("threshold")
+                .and_then(|v| v.as_u64())
+                .map(|t| t as usize);
             mcp_clean(dry_run, threshold)
         }
         "heald_finalize" => {
-            let summary = args.get("summary").and_then(|v| v.as_str()).ok_or("Missing required 'summary'")?;
+            let summary = args
+                .get("summary")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing required 'summary'")?;
             finalize_session(summary)
         }
         "heald_drift" => {
@@ -471,50 +562,95 @@ pub fn handle_tool_call(name: &str, args: &Value) -> Result<String, String> {
             mcp_preflight(&paths_vec, single_item)
         }
         "heald_replay" => {
-            let limit = args.get("limit").and_then(|v| v.as_u64()).map(|l| l as usize);
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .map(|l| l as usize);
             mcp_replay(limit)
         }
         "heald_hook" => {
-            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("status");
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("status");
             mcp_hook(action)
         }
         other => Err(format!("Unknown tool: {}", other)),
     }
 }
 
-fn mcp_learn(query: Option<&str>, scan: bool, record: bool, feature: Option<&str>, notes: Option<&str>) -> Result<String, String> {
+fn mcp_learn(
+    query: Option<&str>,
+    scan: bool,
+    record: bool,
+    feature: Option<&str>,
+    notes: Option<&str>,
+) -> Result<String, String> {
     let root = std::env::current_dir().unwrap_or_default();
     let local_base = root.join(".heald");
     if !local_base.exists() {
         crate::cmd::init::run(false);
     }
     if record {
-        crate::cmd::learn::record_learning_workflow(&local_base, feature, &[], None, notes.unwrap_or("Learned pattern"));
-        return Ok(format!("Recorded learning for feature '{}'", feature.unwrap_or("Auto")));
+        crate::cmd::learn::record_learning_workflow(
+            &local_base,
+            feature,
+            &[],
+            None,
+            notes.unwrap_or("Learned pattern"),
+        );
+        return Ok(format!(
+            "Recorded learning for feature '{}'",
+            feature.unwrap_or("Auto")
+        ));
     }
-    let kb = if scan || crate::cmd::learn::load_knowledge(&local_base).is_none() {
-        let new_kb = crate::cmd::learn::scan_codebase(&root);
+    let kb = if scan {
+        let mut new_kb = crate::cmd::learn::scan_codebase(&root);
+        if let Some(old_kb) = crate::cmd::learn::load_knowledge(&local_base) {
+            new_kb.workflows = old_kb.workflows;
+        }
         crate::cmd::learn::save_knowledge(&local_base, &new_kb);
         new_kb
     } else {
-        crate::cmd::learn::load_knowledge(&local_base).unwrap()
+        crate::cmd::learn::load_or_refresh_knowledge(&root, &local_base)
     };
     if let Some(q) = query {
         let matches = crate::cmd::learn::query_knowledge(&kb, q);
         if matches.is_empty() {
-            return Ok(format!("No learned features matching query '{}'. Available: {}", q, kb.features.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", ")));
+            return Ok(format!(
+                "No learned features matching query '{}'. Available: {}",
+                q,
+                kb.features
+                    .iter()
+                    .map(|f| f.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
         }
         let mut out = String::new();
-        for (feat, matched_files, _) in matches.into_iter().take(3) {
+        for (feat, matched_files, _) in matches.into_iter().take(5) {
             out.push_str(&format!("🎯 Feature: {}\nFiles to inspect:\n", feat.name));
             for (file, syms) in matched_files {
                 out.push_str(&format!("  • `{}` ({})\n", file.path, file.layer));
-                let display_syms = if !syms.is_empty() { syms } else { file.symbols.iter().collect() };
-                for s in display_syms.into_iter().take(5) {
-                    out.push_str(&format!("    - `{}` [{}] (L{})\n", s.name, s.kind, s.line));
+                let display_syms = if !syms.is_empty() {
+                    syms
+                } else {
+                    file.symbols.iter().collect()
+                };
+                for s in display_syms.into_iter().take(8) {
+                    let range = if let Some(end) = s.end_line {
+                        format!("L{}-L{}", s.line, end)
+                    } else {
+                        format!("L{}", s.line)
+                    };
+                    out.push_str(&format!("    - `{}` [{}] ({})\n", s.name, s.kind, range));
                 }
             }
-            let wfs: Vec<&crate::cmd::learn::WorkflowGuide> = kb.workflows.iter().filter(|w| w.feature == feat.name).collect();
+            let wfs: Vec<&crate::cmd::learn::WorkflowGuide> = kb
+                .workflows
+                .iter()
+                .filter(|w| w.feature == feat.name)
+                .collect();
             if !wfs.is_empty() {
                 out.push_str("Learned Workflows:\n");
                 for w in wfs {
@@ -545,103 +681,16 @@ fn recall_memory(
     compact: bool,
     strict_intent: bool,
 ) -> Result<String, String> {
-    let local_base = std::env::current_dir().unwrap_or_default().join(".heald");
-    if !local_base.exists() {
-        crate::cmd::init::run(false);
-    } else {
-        crate::xref::rebuild_memory_index(&local_base);
-    }
-
-    let memory_dir = local_base.join("memory");
-    let mut docs = Vec::new();
-    let mut index_doc = None;
-
-    if memory_dir.exists() {
-        let walker = walkdir::WalkDir::new(&memory_dir).into_iter().filter_map(|e| e.ok());
-        for entry in walker {
-            let path = entry.path();
-            if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("md")
-                && let Ok(doc) = Document::from_file(path) {
-                    if path.file_name().and_then(|n| n.to_str()) == Some("index.md") {
-                        index_doc = Some(doc);
-                    } else if path.file_name().and_then(|n| n.to_str()) != Some("log.md") {
-                        docs.push(doc);
-                    }
-                }
-        }
-    }
-
-    if let Some(query) = query_opt {
-        let q = query.to_lowercase();
-        if strict_intent {
-            docs.retain(|d| {
-                d.frontmatter.effective_title().to_lowercase().contains(&q)
-                    || d.content.to_lowercase().contains(&q)
-                    || d.frontmatter.tags.as_ref().is_some_and(|tags| tags.iter().any(|t| t.to_lowercase().contains(&q) || t.eq_ignore_ascii_case("pinned")))
-            });
-        } else {
-            docs.retain(|d| {
-                d.frontmatter.effective_title().to_lowercase().contains(&q)
-                    || d.content.to_lowercase().contains(&q)
-                    || d.frontmatter.tags.as_ref().is_some_and(|tags| tags.iter().any(|t| t.to_lowercase().contains(&q)))
-            });
-        }
-    }
-
-    docs.sort_by_key(|d| -score_doc(d));
-
-    let budget_chars = budget_opt.unwrap_or(8000) * 4;
-    let mut current_chars = 0;
-    let mut included = Vec::new();
-
-    if let Some(idx) = index_doc {
-        if strict_intent && query_opt.is_some() {
-            let active_titles: Vec<String> = docs
-                .iter()
-                .map(|d| d.frontmatter.effective_title().to_string())
-                .collect();
-            let sliced_idx = crate::cmd::context::slice_manifest_index(&idx, &active_titles);
-            let len = sliced_idx.content.len();
-            current_chars += len;
-            included.push(sliced_idx);
-        } else {
-            let len = idx.content.len();
-            current_chars += len;
-            included.push(idx);
-        }
-    }
-
-    let total_available = docs.len() + if included.is_empty() { 0 } else { 1 };
-
-    for doc in docs {
-        let len = doc.content.len();
-        if current_chars + len <= budget_chars {
-            current_chars += len;
-            included.push(doc);
-        }
-    }
-
-    let intent_tag = if strict_intent { " [Intent-Sliced]" } else { "" };
-    let mut out = format!(
-        "<!-- Heald Context: Included {}/{} memory documents (Budget: {} chars{}){} -->\n",
-        included.len(),
-        total_available,
-        budget_chars,
-        query_opt.map(|q| format!(", Query: \"{}\"", q)).unwrap_or_default(),
-        intent_tag
-    );
-
-    for doc in included {
-        if compact {
-            out.push_str(&format!("\n{}\n", crate::cmd::context::format_compact_doc(&doc)));
-        } else if let Some(title) = &doc.frontmatter.title {
-            out.push_str(&format!("\n# {}\n\n{}\n", title, doc.content));
-        } else {
-            out.push_str(&format!("\n# {}\n\n{}\n", doc.frontmatter.r#type, doc.content));
-        }
-    }
-
-    Ok(out)
+    let root = std::env::current_dir().unwrap_or_default();
+    let local_base = root.join(".heald");
+    Ok(crate::cmd::context::assemble_context(
+        &root,
+        &local_base,
+        budget_opt,
+        query_opt,
+        compact,
+        strict_intent,
+    ))
 }
 
 fn mcp_drift(fix: bool) -> Result<String, String> {
@@ -652,11 +701,17 @@ fn mcp_drift(fix: bool) -> Result<String, String> {
     }
     let items = crate::cmd::drift::detect_drift(&local_base, &project_root);
     if items.is_empty() {
-        return Ok("✓ Zero symbol drift detected across all memory documents and codebase symbols.".to_string());
+        return Ok(
+            "✓ Zero symbol drift detected across all memory documents and codebase symbols."
+                .to_string(),
+        );
     }
     if fix {
         crate::cmd::drift::run(true, false);
-        return Ok(format!("Repaired {} drifted symbol reference(s).", items.len()));
+        return Ok(format!(
+            "Repaired {} drifted symbol reference(s).",
+            items.len()
+        ));
     }
     let res = serde_json::to_string_pretty(&items).map_err(|e| e.to_string())?;
     Ok(res)
@@ -665,6 +720,9 @@ fn mcp_drift(fix: bool) -> Result<String, String> {
 fn finalize_session(summary: &str) -> Result<String, String> {
     if summary.trim().is_empty() {
         return Err("Summary cannot be empty".to_string());
+    }
+    if crate::cmd::finalize::is_read_only_session() {
+        return Ok("Read-only / no-change session detected; skipping finalize writes.".to_string());
     }
     let local_base = std::env::current_dir().unwrap_or_default().join(".heald");
     if !local_base.exists() {
@@ -681,7 +739,11 @@ fn finalize_session(summary: &str) -> Result<String, String> {
         std::fs::write(&log_path, content).map_err(|e| e.to_string())?;
     } else {
         std::fs::create_dir_all(&memory_dir).map_err(|e| e.to_string())?;
-        std::fs::write(&log_path, format!("---\ntype: log\n---\n# Memory Log\n{}", entry)).map_err(|e| e.to_string())?;
+        std::fs::write(
+            &log_path,
+            format!("---\ntype: log\n---\n# Memory Log\n{}", entry),
+        )
+        .map_err(|e| e.to_string())?;
     }
 
     crate::cmd::learn::auto_learn_from_git(summary);
@@ -690,21 +752,12 @@ fn finalize_session(summary: &str) -> Result<String, String> {
     Ok("Session finalized and logged successfully.".to_string())
 }
 
-fn score_doc(doc: &Document) -> i32 {
-    let mut s = 0;
-    if let Some(tags) = &doc.frontmatter.tags
-        && tags.iter().any(|t| t == "pinned") {
-            s += 1000;
-        }
-    if let Some(ts) = &doc.frontmatter.timestamp
-        && let Ok(dt) = chrono::DateTime::parse_from_rfc3339(ts) {
-            let days = (chrono::Utc::now() - dt.with_timezone(&chrono::Utc)).num_days();
-            s += (100 - days).max(0) as i32;
-        }
-    s
-}
-
-fn remember_memory(doc_type: &str, title: &str, body: &str, tags_opt: Option<&[String]>) -> Result<String, String> {
+fn remember_memory(
+    doc_type: &str,
+    title: &str,
+    body: &str,
+    tags_opt: Option<&[String]>,
+) -> Result<String, String> {
     let local_base = std::env::current_dir().unwrap_or_default().join(".heald");
     if !local_base.exists() {
         crate::cmd::init::run(false);
@@ -716,11 +769,22 @@ fn remember_memory(doc_type: &str, title: &str, body: &str, tags_opt: Option<&[S
     }
 
     let timestamp = Utc::now().to_rfc3339();
-    let slug = title.to_lowercase().replace(' ', "-").chars().filter(|c| c.is_alphanumeric() || *c == '-').collect::<String>();
+    let slug = title
+        .to_lowercase()
+        .replace(' ', "-")
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == '-')
+        .collect::<String>();
 
     let tags_yaml = if let Some(tags) = tags_opt {
         if !tags.is_empty() {
-            format!("tags: [{}]\n", tags.iter().map(|t| format!("\"{}\"", t)).collect::<Vec<_>>().join(", "))
+            format!(
+                "tags: [{}]\n",
+                tags.iter()
+                    .map(|t| format!("\"{}\"", t))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
         } else {
             String::new()
         }
@@ -755,7 +819,9 @@ fn forget_memory(query: &str) -> Result<String, String> {
     let mut exact_match: Option<(PathBuf, String)> = None;
     let mut fuzzy_matches = Vec::new();
 
-    let walker = walkdir::WalkDir::new(&memory_dir).into_iter().filter_map(|e| e.ok());
+    let walker = walkdir::WalkDir::new(&memory_dir)
+        .into_iter()
+        .filter_map(|e| e.ok());
     for entry in walker {
         if entry.file_type().is_file() && entry.path().extension().is_some_and(|ext| ext == "md") {
             let file_stem = entry.path().file_stem().unwrap().to_str().unwrap();
@@ -782,8 +848,15 @@ fn forget_memory(query: &str) -> Result<String, String> {
         let m = fuzzy_matches.pop().unwrap();
         (m.0, m.2)
     } else if fuzzy_matches.len() > 1 {
-        let list = fuzzy_matches.iter().map(|m| format!("- {} (slug: {})", m.2, m.1)).collect::<Vec<_>>().join("\n");
-        return Err(format!("Multiple matches found for \"{}\":\n{}", query, list));
+        let list = fuzzy_matches
+            .iter()
+            .map(|m| format!("- {} (slug: {})", m.2, m.1))
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Err(format!(
+            "Multiple matches found for \"{}\":\n{}",
+            query, list
+        ));
     } else {
         return Err(format!("No memory document found matching \"{}\".", query));
     };
@@ -793,13 +866,21 @@ fn forget_memory(query: &str) -> Result<String, String> {
     let log_path = memory_dir.join("log.md");
     let timestamp = Utc::now().to_rfc3339();
     let log_entry = format!("Forgot: \"{}\" ({})\n", target_title, timestamp);
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&log_path) {
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+    {
         let _ = file.write_all(log_entry.as_bytes());
     }
 
     crate::xref::rebuild_memory_index(&local_base);
 
-    Ok(format!("Forgot \"{}\" (deleted {})", target_title, target_path.file_name().unwrap().to_str().unwrap()))
+    Ok(format!(
+        "Forgot \"{}\" (deleted {})",
+        target_title,
+        target_path.file_name().unwrap().to_str().unwrap()
+    ))
 }
 
 fn get_repo_map() -> Result<String, String> {
@@ -824,9 +905,10 @@ fn blame_path(path: &str) -> Result<String, String> {
         let walker = ignore::WalkBuilder::new(target_path).build();
         for result in walker {
             if let Ok(entry) = result
-                && entry.path().is_file() {
-                    files_to_check.push(entry.path().to_path_buf());
-                }
+                && entry.path().is_file()
+            {
+                files_to_check.push(entry.path().to_path_buf());
+            }
         }
     } else {
         files_to_check.push(target_path.to_path_buf());
@@ -853,7 +935,10 @@ fn blame_path(path: &str) -> Result<String, String> {
     for (file, refs) in all_refs {
         out.push_str(&format!("{}\n", file));
         for r in refs {
-            out.push_str(&format!("  {:<20} {:<10} \"{}\"\n", r.doc_filename, r.timestamp, r.snippet));
+            out.push_str(&format!(
+                "  {:<20} {:<10} \"{}\"\n",
+                r.doc_filename, r.timestamp, r.snippet
+            ));
         }
     }
 
@@ -884,13 +969,17 @@ fn check_doctor_dir(dir: &Path, issues: &mut Vec<String>) {
     if !dir.exists() {
         return;
     }
-    let walker = walkdir::WalkDir::new(dir).into_iter().filter_map(|e| e.ok());
+    let walker = walkdir::WalkDir::new(dir)
+        .into_iter()
+        .filter_map(|e| e.ok());
     for entry in walker {
         let path = entry.path();
-        if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("md")
-            && let Err(e) = Document::from_file(path) {
-                issues.push(format!("ERROR in {}: {}", path.display(), e));
-            }
+        if path.is_file()
+            && path.extension().and_then(|s| s.to_str()) == Some("md")
+            && let Err(e) = Document::from_file(path)
+        {
+            issues.push(format!("ERROR in {}: {}", path.display(), e));
+        }
     }
 }
 

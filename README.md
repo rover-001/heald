@@ -146,11 +146,15 @@ Add `heald` to your MCP configuration file (e.g. `claude_desktop_config.json` or
 
 | Command | What it does |
 |---|---|
+| `heald prime` | Emit a compact (~300–500 token) session-start card (build/test/lint + key invariants) |
 | `heald init` | Initialize local + global store, import skills from all agents, inject hooks |
-| `heald sync` | Recompile `AGENTS.md` from current rules + skills (run after editing rules) |
+| `heald sync` | Recompile canonical `~/.heald/AGENTS.md` and thin local `AGENTS.md` stub |
 | `heald context agents` | Print budget-pruned memory context for the current project |
+| `heald context agents --task "auth" --strict-intent` | Strictly slice memories to matching BM25 results |
 | `heald context agents --relevant "auth"` | Retrieve memories ranked by BM25 query relevance |
-| `heald context agents --budget 4000` | Retrieve context with a custom token budget (default: 8000 tokens) |
+| `heald context agents --budget 2000` | Retrieve context with a custom token budget (default: 2000 tokens) |
+| `heald locate <symbol>` | Locate exact file paths, `Lstart-Lend` line ranges, signatures, and docstrings |
+| `heald validate` | Refresh stale code navigation entries and run `doctor` + `drift` checks |
 | `heald remember --type decision --title "..." --body "..." --tags "auth,db"` | Save a tagged memory document |
 | `heald forget <slug_or_title>` | Remove or forget an outdated memory document |
 | `heald compact` | Deduplicate session logs and archive superseded duplicate memories |
@@ -280,30 +284,31 @@ heald clean --threshold 15
 
 ---
 
-## Codebase Learning Engine (`heald learn`)
+## Codebase Learning Engine (`heald learn` & `heald locate`)
 
-Eliminates the "agent reread loop" where agents reread dozens of files to locate where features, routes, hooks, and database functions live.
+Helps agents pinpoint where subsystems, files, and symbols live before opening full files.
 
-`heald learn` scans TypeScript, JavaScript, React/JSX, Rust, Python, and Go codebases:
-- **Indexes symbols**: Exported functions, React hooks (`use*`), Convex mutations/queries, components, and routes with exact file paths and line numbers.
-- **Categorizes features**: Maps subsystems (e.g. Calendar, OAuth, Inbox & DM Automation, Mascot, Database) to their primary files and entry points.
-- **Learns workflows**: When an agent finishes a task via `heald finalize`, Heald auto-learns recently modified files from git diff and updates learned guidelines.
-- **Provides instant navigation**: Agents can query `heald learn <feature>` to instantly receive the exact files and functions to modify.
+`heald learn` scans TypeScript, JavaScript, React/JSX, Rust, Python, and Go codebases using lightweight regex + brace/indentation analysis:
+- **Indexes symbols & line ranges**: Functions, structs/enums/classes, hooks (`use*`), and components with file paths, `Lstart-Lend` ranges, signatures, and preceding doc comments.
+- **Repo-derived categories**: Groups files by actual repository modules and directories, and automatically refreshes stale entries when file hashes/mtimes change.
+- **Learns workflows**: When an agent finishes a session with file changes via `heald finalize`, Heald records touched files into deduplicated workflow guides.
+- **Exact snippet location**: Run `heald locate <symbol>` (or `heald_locate` via MCP) to get exact line ranges so agents only read the lines they need.
 
 ```bash
 # Force full codebase scan and symbol indexing
 heald learn --scan
 
+# Locate exact symbol line ranges and signatures
+heald locate assemble_context
+
 # Query feature navigation and symbols
-heald learn calendar
-heald learn oauth
-heald learn inbox
+heald learn context
 
 # Record an explicit pattern or workflow instruction
-heald learn --record --feature "OAuth" --files "src/routes/oauth.ts,src/services/auth.ts" --notes "Ensure Android intent:// fallback is preserved"
+heald learn --record --feature "Context" --files "src/cmd/context.rs" --notes "Keep budget accounting strict"
 ```
 
-In addition, `heald context agents` automatically embeds the learned navigation index directly into the agent's context prompt!
+In addition, `heald context agents` includes a budgeted navigation summary when space remains!
 
 ---
 

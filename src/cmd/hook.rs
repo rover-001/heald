@@ -22,7 +22,11 @@ pub fn run(cmd: &HookCommands) {
         HookCommands::Install => install_hooks(),
         HookCommands::Uninstall => uninstall_hooks(),
         HookCommands::Status => show_status(),
-        HookCommands::OnCheckout { prev_head, new_head, flag } => {
+        HookCommands::OnCheckout {
+            prev_head,
+            new_head,
+            flag,
+        } => {
             handle_on_checkout(prev_head.as_deref(), new_head.as_deref(), flag.as_deref());
         }
     }
@@ -84,7 +88,10 @@ pub fn install() -> Result<String, String> {
         .map_err(|e| format!("Failed to write pre-commit hook: {}", e))?;
     set_executable(&pre_commit_path);
 
-    Ok(format!("Successfully installed Heald Git hooks in {}", hooks_dir.display()))
+    Ok(format!(
+        "Successfully installed Heald Git hooks in {}",
+        hooks_dir.display()
+    ))
 }
 
 pub fn install_hooks() {
@@ -109,17 +116,19 @@ pub fn uninstall() -> Result<String, String> {
     let mut removed = 0;
     if post_checkout_path.exists()
         && let Ok(c) = fs::read_to_string(&post_checkout_path)
-            && c.contains("Heald Git Hook") {
-                let _ = fs::remove_file(&post_checkout_path);
-                removed += 1;
-            }
+        && c.contains("Heald Git Hook")
+    {
+        let _ = fs::remove_file(&post_checkout_path);
+        removed += 1;
+    }
 
     if pre_commit_path.exists()
         && let Ok(c) = fs::read_to_string(&pre_commit_path)
-            && c.contains("Heald Git Hook") {
-                let _ = fs::remove_file(&pre_commit_path);
-                removed += 1;
-            }
+        && c.contains("Heald Git Hook")
+    {
+        let _ = fs::remove_file(&pre_commit_path);
+        removed += 1;
+    }
 
     Ok(format!("Uninstalled {} Heald Git hook(s).", removed))
 }
@@ -142,11 +151,9 @@ pub fn get_status_info() -> Result<serde_json::Value, String> {
     let pre_commit_path = hooks_dir.join("pre-commit");
 
     let pc_active = post_checkout_path.exists()
-        && fs::read_to_string(&post_checkout_path)
-            .is_ok_and(|c| c.contains("Heald Git Hook"));
+        && fs::read_to_string(&post_checkout_path).is_ok_and(|c| c.contains("Heald Git Hook"));
     let pr_active = pre_commit_path.exists()
-        && fs::read_to_string(&pre_commit_path)
-            .is_ok_and(|c| c.contains("Heald Git Hook"));
+        && fs::read_to_string(&pre_commit_path).is_ok_and(|c| c.contains("Heald Git Hook"));
 
     let branch = current_git_branch();
     let branch_docs_count = if let Some(ref b) = branch {
@@ -171,13 +178,36 @@ pub fn show_status() {
     match get_status_info() {
         Ok(info) => {
             println!("=== Heald Git Hook Status ===");
-            let pc = info.get("post_checkout_active").and_then(|v| v.as_bool()).unwrap_or(false);
-            let pr = info.get("pre_commit_active").and_then(|v| v.as_bool()).unwrap_or(false);
-            println!("• post-checkout hook: {}", if pc { "Active (Installed)" } else { "Not installed" });
-            println!("• pre-commit hook:    {}", if pr { "Active (Installed)" } else { "Not installed" });
+            let pc = info
+                .get("post_checkout_active")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let pr = info
+                .get("pre_commit_active")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            println!(
+                "• post-checkout hook: {}",
+                if pc {
+                    "Active (Installed)"
+                } else {
+                    "Not installed"
+                }
+            );
+            println!(
+                "• pre-commit hook:    {}",
+                if pr {
+                    "Active (Installed)"
+                } else {
+                    "Not installed"
+                }
+            );
             if let Some(b) = info.get("git_branch").and_then(|v| v.as_str()) {
                 println!("• Current Git branch: {}", b);
-                let count = info.get("branch_memory_docs_count").and_then(|v| v.as_u64()).unwrap_or(0);
+                let count = info
+                    .get("branch_memory_docs_count")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
                 println!("• Memory docs bound to this branch: {}", count);
             }
         }
@@ -190,10 +220,14 @@ pub fn show_status() {
 pub fn handle_on_checkout(_prev_head: Option<&str>, _new_head: Option<&str>, flag: Option<&str>) {
     // Only handle branch checkouts (flag == "1")
     if (flag == Some("1") || flag.is_none())
-        && let Some(branch) = current_git_branch() {
-            println!("Heald: Switched to branch '{}'. Synchronizing memory routing...", branch);
-            crate::cmd::sync::run(None, true);
-        }
+        && let Some(branch) = current_git_branch()
+    {
+        println!(
+            "Heald: Switched to branch '{}'. Synchronizing memory routing...",
+            branch
+        );
+        crate::cmd::sync::run(None, true);
+    }
 }
 
 #[cfg(unix)]

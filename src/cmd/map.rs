@@ -53,14 +53,11 @@ fn is_entry_point(path: &Path) -> bool {
     )
 }
 
-pub fn run() {
-    let root = std::env::current_dir().unwrap_or_default();
-    let local_base = root.join(".heald");
-
+pub fn build_repo_map(root: &Path, local_base: &Path) -> String {
     // docs
-    let docs = get_memory_docs(&local_base);
+    let docs = get_memory_docs(local_base);
 
-    let (files, dir_stats) = build_tree(&root);
+    let (files, dir_stats) = build_tree(root);
 
     let mut output = String::new();
     output.push_str("---\n");
@@ -76,14 +73,12 @@ pub fn run() {
             break;
         }
 
-        let rel = file.strip_prefix(&root).unwrap_or(file);
+        let rel = file.strip_prefix(root).unwrap_or(file);
         let rel_str = normalize_path(&rel.to_string_lossy());
 
         let parent = rel.parent().unwrap_or(Path::new(""));
         let depth = parent.components().count();
         if depth > 3 {
-            // Skip files deeper than 3, just let the dir summary handle it.
-            // Wait, we need to show the dir summary.
             continue;
         }
 
@@ -138,6 +133,20 @@ pub fn run() {
 
     let map_file = local_base.join("map.md");
     if local_base.exists() {
-        fs::write(&map_file, output).unwrap_or(());
+        fs::write(&map_file, &output).unwrap_or(());
     }
+    output
+}
+
+pub fn run_quiet() {
+    let root = std::env::current_dir().unwrap_or_default();
+    let local_base = root.join(".heald");
+    let _ = build_repo_map(&root, &local_base);
+}
+
+pub fn run() {
+    let root = std::env::current_dir().unwrap_or_default();
+    let local_base = root.join(".heald");
+    let output = build_repo_map(&root, &local_base);
+    print!("{}", output);
 }

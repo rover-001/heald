@@ -1,25 +1,31 @@
-use std::collections::HashMap;
 use crate::bm25::{score_bm25, tokenize};
 use crate::okf::Document;
+use std::collections::HashMap;
+use std::path::Path;
 
-pub fn run(
-    _harness: &str,
+const DEFAULT_BUDGET_TOKENS: usize = 2000;
+const DEFAULT_TOP_K: usize = 5;
+
+pub fn assemble_context(
+    root: &Path,
+    local_base: &Path,
     budget: Option<usize>,
     query: Option<&str>,
     compact: bool,
     strict_intent: bool,
-) {
-    let local_base = std::env::current_dir().unwrap_or_default().join(".heald");
-    
-    // Auto-init if local workspace doesn't exist
+) -> String {
+    // Only scaffold if .heald doesn't exist yet; never rewrite index.md on normal reads.
     if !local_base.exists() {
         crate::cmd::init::run(false);
-    } else {
-        crate::xref::rebuild_memory_index(&local_base);
     }
 
     let memory_dir = local_base.join("memory");
+    let index_path = memory_dir.join("index.md");
+    if memory_dir.exists() && !index_path.exists() {
+        crate::xref::rebuild_memory_index(local_base);
+    }
 
+    let project_name = root.file_name().and_then(|n| n.to_str());
     let mut docs = Vec::new();
     let mut index_doc = None;
 
@@ -30,14 +36,16 @@ pub fn run(
         for entry in walker {
             let path = entry.path();
             if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("md") {
-                // Ignore files in archive directory
                 if path.components().any(|c| c.as_os_str() == "archive") {
                     continue;
                 }
                 if let Ok(doc) = Document::from_file(path) {
-                    if path.file_name().and_then(|n| n.to_str()) == Some("index.md") {
+                    let fname = path.file_name().and_then(|n| n.to_str());
+                    if fname == Some("index.md") {
                         index_doc = Some(doc);
-                    } else if path.file_name().and_then(|n| n.to_str()) != Some("log.md") {
+                    } else if fname != Some("log.md")
+                        && !doc.frontmatter.is_excluded_for_project(project_name)
+                    {
                         docs.push(doc);
                     }
                 }
@@ -45,15 +53,24 @@ pub fn run(
         }
     }
 
+    // Capture total corpus size BEFORE branch/query/budget filtering
+    let total_corpus_docs = docs.len();
+
     // Branch filtering: isolate branch-specific memories from other unmerged branches
     if let Some(active_branch) = crate::cmd::hook::current_git_branch() {
         if active_branch == "main" || active_branch == "master" {
             docs.retain(|d| {
-                d.frontmatter.branch.as_deref().is_none_or(|b| b == "main" || b == "master")
+                d.frontmatter
+                    .branch
+                    .as_deref()
+                    .is_none_or(|b| b == "main" || b == "master")
             });
         } else {
             docs.retain(|d| {
-                d.frontmatter.branch.as_deref().is_none_or(|b| b == "main" || b == "master" || b == active_branch)
+                d.frontmatter
+                    .branch
+                    .as_deref()
+                    .is_none_or(|b| b == "main" || b == "master" || b == active_branch)
             });
         }
     }
@@ -61,7 +78,6 @@ pub fn run(
     if let Some(q) = query {
         let q_tokens = tokenize(q);
         if !q_tokens.is_empty() {
-            // Compute document tokens and corpus statistics for BM25
             let doc_tokens_list: Vec<Vec<String>> = docs
                 .iter()
                 .map(|d| {
@@ -97,7 +113,6 @@ pub fn run(
                 }
             }
 
-            // Score each doc
             let mut scored_docs: Vec<(f64, i32, Document)> = docs
                 .into_iter()
                 .enumerate()
@@ -115,133 +130,243 @@ pub fn run(
                 })
                 .collect();
 
-            // Sort by relevance score: docs with BM25 > 0 come first ordered by BM25,
-            // docs with BM25 == 0 come after ordered by base score.
             scored_docs.sort_by(|a, b| {
                 let a_has_match = a.0 > 0.0001;
                 let b_has_match = b.0 > 0.0001;
                 match (b_has_match, a_has_match) {
                     (true, false) => std::cmp::Ordering::Greater,
                     (false, true) => std::cmp::Ordering::Less,
-                    (true, true) => b.0.partial_cmp(&a.0)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                        .then_with(|| b.1.cmp(&a.1)),
+                    (true, true) => {
+                        b.0.partial_cmp(&a.0)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                            .then_with(|| b.1.cmp(&a.1))
+                    }
                     (false, false) => b.1.cmp(&a.1),
                 }
             });
 
             if strict_intent {
-                let has_bm25_matches = scored_docs.iter().any(|(bm, _, _)| *bm > 0.0001);
-                if has_bm25_matches {
-                    docs = scored_docs
-                        .into_iter()
-                        .filter(|(bm, _, d)| {
-                            *bm > 0.0001
-                                || d.frontmatter.tags.as_ref().is_some_and(|t| {
-                                    t.iter().any(|tag| tag.eq_ignore_ascii_case("pinned"))
-                                })
-                        })
-                        .map(|(_, _, d)| d)
-                        .collect();
-                } else {
-                    docs = scored_docs.into_iter().map(|(_, _, d)| d).collect();
-                }
+                // Never fall back to all docs when strict_intent is active.
+                docs = scored_docs
+                    .into_iter()
+                    .filter(|(bm, _, _)| *bm > 0.0001)
+                    .map(|(_, _, d)| d)
+                    .collect();
             } else {
-                docs = scored_docs.into_iter().map(|(_, _, d)| d).collect();
+                docs = scored_docs
+                    .into_iter()
+                    .take(DEFAULT_TOP_K)
+                    .map(|(_, _, d)| d)
+                    .collect();
             }
-
+        } else if strict_intent {
+            docs.clear();
         } else {
             docs.sort_by_key(|d| -score(d));
+            if budget.is_none() {
+                docs.truncate(DEFAULT_TOP_K);
+            }
         }
     } else {
         docs.sort_by_key(|d| -score(d));
-    }
-
-    let budget_chars = budget.unwrap_or(8000) * 4;
-    let mut current_chars = 0;
-    let mut included = Vec::new();
-
-    if let Some(idx) = index_doc {
-        if strict_intent && query.is_some() {
-            let active_titles: Vec<String> = docs
-                .iter()
-                .map(|d| d.frontmatter.effective_title().to_string())
-                .collect();
-            let sliced_idx = slice_manifest_index(&idx, &active_titles);
-            let len = sliced_idx.content.len();
-            current_chars += len;
-            included.push(sliced_idx);
-        } else {
-            let len = idx.content.len();
-            current_chars += len;
-            included.push(idx);
+        if budget.is_none() {
+            docs.truncate(DEFAULT_TOP_K);
         }
     }
 
-    let total_available = docs.len() + if included.is_empty() { 0 } else { 1 };
+    let budget_chars = budget.unwrap_or(DEFAULT_BUDGET_TOKENS) * 4;
+    let intent_tag = if strict_intent {
+        " [Intent-Sliced]"
+    } else {
+        ""
+    };
 
-    for doc in docs {
-        let len = doc.content.len();
-        if current_chars + len <= budget_chars {
-            current_chars += len;
-            included.push(doc);
-        }
-    }
-
-    let intent_tag = if strict_intent { " [Intent-Sliced]" } else { "" };
-    println!(
+    // Reserve header size against budget
+    let header_placeholder = format!(
         "<!-- Heald Context: Included {}/{} memory documents (Budget: {} chars{}{}) -->",
-        included.len(),
-        total_available,
+        docs.len(),
+        total_corpus_docs,
         budget_chars,
-        query.map(|q| format!(", Query: \"{}\"", q)).unwrap_or_default(),
+        query
+            .map(|q| format!(", Query: \"{}\"", q))
+            .unwrap_or_default(),
         intent_tag
     );
-    for doc in &included {
-        if compact {
-            println!("\n{}", format_compact_doc(doc));
+
+    let mut current_chars = header_placeholder.len();
+    let mut rendered_sections: Vec<String> = Vec::new();
+    let mut included_doc_count = 0usize;
+
+    // Optional index.md: only in non-compact, non-query mode when it fits in budget
+    if !compact
+        && query.is_none()
+        && let Some(idx) = index_doc
+    {
+        let rendered = render_full_doc(&idx);
+        if current_chars + rendered.len() + 2 <= budget_chars {
+            current_chars += rendered.len() + 2;
+            rendered_sections.push(rendered);
+        }
+    }
+
+    for doc in &docs {
+        let rendered = if compact {
+            format_compact_doc(doc)
         } else {
-            let title_to_show = doc.frontmatter.title.as_deref().unwrap_or(&doc.frontmatter.r#type);
-            let trimmed = doc.content.trim_start();
-            if trimmed.starts_with(&format!("# {}", title_to_show)) || trimmed.starts_with("# ") {
-                println!("\n{}", doc.content.trim());
-            } else {
-                println!("\n# {}\n\n{}", title_to_show, doc.content.trim());
+            render_full_doc(doc)
+        };
+        if current_chars + rendered.len() + 2 <= budget_chars {
+            current_chars += rendered.len() + 2;
+            rendered_sections.push(rendered);
+            included_doc_count += 1;
+        }
+    }
+
+    // Optional Learned Code Navigation Guide, strictly accounted against remaining budget
+    if current_chars + 80 <= budget_chars
+        && local_base.join("knowledge").join("features.json").exists()
+    {
+        let kb = crate::cmd::learn::load_or_refresh_knowledge(root, local_base);
+        let nav_section = build_budgeted_nav_section(&kb, query, budget_chars - current_chars);
+        if !nav_section.is_empty() {
+            current_chars += nav_section.len() + 2;
+            rendered_sections.push(nav_section);
+        }
+    }
+
+    // Compact drift warning if budget allows
+    if current_chars + 90 <= budget_chars {
+        let drift_items = crate::cmd::drift::detect_drift(local_base, root);
+        if !drift_items.is_empty() {
+            let warn = format!(
+                "<!-- Heald Drift: {} stale reference(s) detected; run `heald drift` to inspect. -->",
+                drift_items.len()
+            );
+            if current_chars + warn.len() + 2 <= budget_chars {
+                rendered_sections.push(warn);
             }
         }
     }
 
-    // Include Learned Code Navigation Guide
-    if let Some(kb) = crate::cmd::learn::load_knowledge(&local_base) {
-        println!("\n# Learned Code Navigation & Feature Index\n");
-        if let Some(q) = query {
-            let matches = crate::cmd::learn::query_knowledge(&kb, q);
-            if !matches.is_empty() {
-                for (feat, matched_files, _) in matches.into_iter().take(3) {
-                    println!("### Feature: {}", feat.name);
-                    for (file, syms) in matched_files.into_iter().take(4) {
-                        println!("- `{}` ({})", file.path, file.layer);
-                        let top_syms = if !syms.is_empty() { syms } else { file.symbols.iter().collect() };
-                        for sym in top_syms.into_iter().take(4) {
-                            println!("  * `{}` [{}] (L{})", sym.name, sym.kind, sym.line);
-                        }
-                    }
-                    println!();
+    let header = format!(
+        "<!-- Heald Context: Included {}/{} memory documents (Budget: {} chars{}{}) -->",
+        included_doc_count,
+        total_corpus_docs,
+        budget_chars,
+        query
+            .map(|q| format!(", Query: \"{}\"", q))
+            .unwrap_or_default(),
+        intent_tag
+    );
+
+    let mut out = header;
+    for sec in rendered_sections {
+        out.push_str("\n\n");
+        out.push_str(&sec);
+    }
+    out.push('\n');
+    out
+}
+
+fn render_full_doc(doc: &Document) -> String {
+    let title_to_show = doc
+        .frontmatter
+        .title
+        .as_deref()
+        .unwrap_or(&doc.frontmatter.r#type);
+    let trimmed = doc.content.trim();
+    if trimmed.starts_with(&format!("# {}", title_to_show)) || trimmed.starts_with("# ") {
+        trimmed.to_string()
+    } else {
+        format!("# {}\n\n{}", title_to_show, trimmed)
+    }
+}
+
+fn build_budgeted_nav_section(
+    kb: &crate::cmd::learn::KnowledgeBase,
+    query: Option<&str>,
+    max_chars: usize,
+) -> String {
+    let header = "# Learned Code Navigation & Feature Index\n";
+    if max_chars < header.len() + 20 {
+        return String::new();
+    }
+
+    let mut out = String::from(header);
+    if let Some(q) = query {
+        let matches = crate::cmd::learn::query_knowledge(kb, q);
+        if !matches.is_empty() {
+            for (feat, matched_files, _) in matches.into_iter().take(4) {
+                let feat_line = format!("\n### Feature: {}\n", feat.name);
+                if out.len() + feat_line.len() > max_chars {
+                    break;
                 }
-            } else {
-                for feat in kb.features.iter().take(6) {
-                    let files: Vec<String> = feat.files.iter().take(2).map(|f| f.path.clone()).collect();
-                    println!("- **{}**: {}", feat.name, files.join(", "));
+                out.push_str(&feat_line);
+                for (file, syms) in matched_files.into_iter().take(6) {
+                    let file_line = format!("- `{}` ({})\n", file.path, file.layer);
+                    if out.len() + file_line.len() > max_chars {
+                        break;
+                    }
+                    out.push_str(&file_line);
+                    let top_syms = if !syms.is_empty() {
+                        syms
+                    } else {
+                        file.symbols.iter().collect()
+                    };
+                    for sym in top_syms.into_iter().take(6) {
+                        let range = if let Some(end) = sym.end_line {
+                            format!("L{}-L{}", sym.line, end)
+                        } else {
+                            format!("L{}", sym.line)
+                        };
+                        let sym_line = format!("  * `{}` [{}] ({})\n", sym.name, sym.kind, range);
+                        if out.len() + sym_line.len() > max_chars {
+                            break;
+                        }
+                        out.push_str(&sym_line);
+                    }
                 }
             }
         } else {
-            println!("*(Run `heald learn <feature>` to inspect exact functions and line numbers before modifying code)*\n");
-            for feat in kb.features.iter().take(8) {
-                let files: Vec<String> = feat.files.iter().take(3).map(|f| f.path.clone()).collect();
-                println!("- **{}**: {}", feat.name, files.join(", "));
+            for feat in kb.features.iter().take(5) {
+                let files: Vec<String> =
+                    feat.files.iter().take(2).map(|f| f.path.clone()).collect();
+                let line = format!("- **{}**: {}\n", feat.name, files.join(", "));
+                if out.len() + line.len() > max_chars {
+                    break;
+                }
+                out.push_str(&line);
             }
         }
+    } else {
+        for feat in kb.features.iter().take(6) {
+            let files: Vec<String> = feat.files.iter().take(3).map(|f| f.path.clone()).collect();
+            let line = format!("- **{}**: {}\n", feat.name, files.join(", "));
+            if out.len() + line.len() > max_chars {
+                break;
+            }
+            out.push_str(&line);
+        }
     }
+
+    if out.len() <= header.len() {
+        String::new()
+    } else {
+        out.trim_end().to_string()
+    }
+}
+
+pub fn run(
+    _harness: &str,
+    budget: Option<usize>,
+    query: Option<&str>,
+    compact: bool,
+    strict_intent: bool,
+) {
+    let root = std::env::current_dir().unwrap_or_default();
+    let local_base = root.join(".heald");
+    let out = assemble_context(&root, &local_base, budget, query, compact, strict_intent);
+    print!("{}", out);
 }
 
 pub fn slice_manifest_index(idx: &Document, included_titles: &[String]) -> Document {
@@ -256,9 +381,10 @@ pub fn slice_manifest_index(idx: &Document, included_titles: &[String]) -> Docum
         }
 
         if in_table && line.starts_with('|') {
-            // Table row: check if any of included titles match this row
             let lower_line = line.to_lowercase();
-            let matches = included_titles.iter().any(|t| lower_line.contains(&t.to_lowercase()));
+            let matches = included_titles
+                .iter()
+                .any(|t| lower_line.contains(&t.to_lowercase()));
             if matches {
                 sliced_lines.push(line);
             }
@@ -277,9 +403,18 @@ pub fn slice_manifest_index(idx: &Document, included_titles: &[String]) -> Docum
 
 pub fn format_compact_doc(doc: &Document) -> String {
     let title = doc.frontmatter.effective_title();
-    let date_str = doc.frontmatter.timestamp.as_deref().map(|t| {
-        if t.len() >= 10 { format!(" ({})", &t[..10]) } else { format!(" ({})", t) }
-    }).unwrap_or_default();
+    let date_str = doc
+        .frontmatter
+        .timestamp
+        .as_deref()
+        .map(|t| {
+            if t.len() >= 10 {
+                format!(" ({})", &t[..10])
+            } else {
+                format!(" ({})", t)
+            }
+        })
+        .unwrap_or_default();
 
     let mut bullets = Vec::new();
     for line in doc.content.lines() {
@@ -297,7 +432,10 @@ pub fn format_compact_doc(doc: &Document) -> String {
         }
     }
     if bullets.is_empty() {
-        bullets.push(format!("- {}", doc.content.trim().chars().take(120).collect::<String>()));
+        bullets.push(format!(
+            "- {}",
+            doc.content.trim().chars().take(120).collect::<String>()
+        ));
     }
     format!("### {}{}\n{}", title, date_str, bullets.join("\n"))
 }
@@ -305,14 +443,16 @@ pub fn format_compact_doc(doc: &Document) -> String {
 fn score(doc: &Document) -> i32 {
     let mut s = 0;
     if let Some(tags) = &doc.frontmatter.tags
-        && tags.iter().any(|t| t == "pinned") {
-            s += 1000;
-        }
+        && tags.iter().any(|t| t == "pinned")
+    {
+        s += 1000;
+    }
     if let Some(ts) = &doc.frontmatter.timestamp
-        && let Ok(dt) = chrono::DateTime::parse_from_rfc3339(ts) {
-            let days = (chrono::Utc::now() - dt.with_timezone(&chrono::Utc)).num_days();
-            s += (100 - days).max(0) as i32;
-        }
+        && let Ok(dt) = chrono::DateTime::parse_from_rfc3339(ts)
+    {
+        let days = (chrono::Utc::now() - dt.with_timezone(&chrono::Utc)).num_days();
+        s += (100 - days).max(0) as i32;
+    }
     s
 }
 
@@ -325,32 +465,18 @@ mod tests {
         let doc_pinned = Document {
             frontmatter: crate::okf::Frontmatter {
                 r#type: "decision".to_string(),
-                title: None,
-                description: None,
-                resource: None,
                 tags: Some(vec!["pinned".to_string()]),
-                timestamp: None,
-                name: None,
-                triggers: None,
-                branch: None,
+                ..Default::default()
             },
             content: "test".to_string(),
         };
         let doc_unpinned = Document {
             frontmatter: crate::okf::Frontmatter {
                 r#type: "decision".to_string(),
-                title: None,
-                description: None,
-                resource: None,
-                tags: None,
-                timestamp: None,
-                name: None,
-                triggers: None,
-                branch: None,
+                ..Default::default()
             },
             content: "test".to_string(),
         };
         assert!(score(&doc_pinned) > score(&doc_unpinned) + 500);
     }
 }
-

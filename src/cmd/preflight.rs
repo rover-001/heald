@@ -109,12 +109,18 @@ pub fn generate_preflight_reports(paths: &[String]) -> Vec<PreflightReport> {
         // 4. Active hazards from rules
         let mut active_hazards = Vec::new();
         if layer == "Route" || layer == "Component" {
-            active_hazards.push("UI stability rule: Never alter existing layouts or visual styles unprompted.".to_string());
+            active_hazards.push(
+                "UI stability rule: Never alter existing layouts or visual styles unprompted."
+                    .to_string(),
+            );
         }
         if layer == "Database" {
             active_hazards.push("Schema rule: Backward compatible migrations only; no column dropping without verification.".to_string());
         }
-        active_hazards.push("Cardinal Rule: Zero-regression policy — preserve all existing test invariants.".to_string());
+        active_hazards.push(
+            "Cardinal Rule: Zero-regression policy — preserve all existing test invariants."
+                .to_string(),
+        );
 
         reports.push(PreflightReport {
             target_file: norm,
@@ -150,11 +156,24 @@ pub fn run_preflight(paths: &[String], json: bool) {
 
     for report in reports {
         println!("🎯 Target File:   {}", report.target_file);
-        println!("🏛️  Architecture:  {} (Layer: {})", report.feature_domain, report.architectural_layer);
-        println!("📂 Exists:        {}", if report.exists_on_disk { "Yes" } else { "No (New file)" });
+        println!(
+            "🏛️  Architecture:  {} (Layer: {})",
+            report.feature_domain, report.architectural_layer
+        );
+        println!(
+            "📂 Exists:        {}",
+            if report.exists_on_disk {
+                "Yes"
+            } else {
+                "No (New file)"
+            }
+        );
 
         if !report.past_decisions.is_empty() {
-            println!("\n📜 Past Architectural Decisions ({}):", report.past_decisions.len());
+            println!(
+                "\n📜 Past Architectural Decisions ({}):",
+                report.past_decisions.len()
+            );
             for d in &report.past_decisions {
                 println!("  • {} ({}) -> {}", d.title, d.date, d.doc_file);
                 if !d.snippet.is_empty() {
@@ -173,7 +192,10 @@ pub fn run_preflight(paths: &[String], json: bool) {
         }
 
         if !report.exported_symbols.is_empty() {
-            println!("\n🧩 Key Defined Symbols ({}):", report.exported_symbols.len());
+            println!(
+                "\n🧩 Key Defined Symbols ({}):",
+                report.exported_symbols.len()
+            );
             for sym in &report.exported_symbols {
                 println!("  • `{}` [{}] (L{})", sym.name, sym.kind, sym.line);
             }
@@ -198,16 +220,17 @@ pub fn build_session_replay_report(limit: Option<usize>) -> SessionReplayReport 
         .output();
 
     if let Ok(out) = status_output
-        && out.status.success() {
-            for line in String::from_utf8_lossy(&out.stdout).lines() {
-                if line.len() >= 3 {
-                    let path = line[3..].trim();
-                    if !path.starts_with(".heald") && !modified_files.contains(&path.to_string()) {
-                        modified_files.push(path.to_string());
-                    }
+        && out.status.success()
+    {
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            if line.len() >= 3 {
+                let path = line[3..].trim();
+                if !path.starts_with(".heald") && !modified_files.contains(&path.to_string()) {
+                    modified_files.push(path.to_string());
                 }
             }
         }
+    }
 
     // Fallback: check git diff HEAD~1 if uncommitted list is empty
     if modified_files.is_empty() {
@@ -215,14 +238,18 @@ pub fn build_session_replay_report(limit: Option<usize>) -> SessionReplayReport 
             .args(["diff", "--name-only", "HEAD~1"])
             .output();
         if let Ok(out) = diff_output
-            && out.status.success() {
-                for line in String::from_utf8_lossy(&out.stdout).lines() {
-                    let trimmed = line.trim();
-                    if !trimmed.is_empty() && !trimmed.starts_with(".heald") && !modified_files.contains(&trimmed.to_string()) {
-                        modified_files.push(trimmed.to_string());
-                    }
+            && out.status.success()
+        {
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                let trimmed = line.trim();
+                if !trimmed.is_empty()
+                    && !trimmed.starts_with(".heald")
+                    && !modified_files.contains(&trimmed.to_string())
+                {
+                    modified_files.push(trimmed.to_string());
                 }
             }
+        }
     }
 
     // 2. Map affected features
@@ -246,16 +273,17 @@ pub fn build_session_replay_report(limit: Option<usize>) -> SessionReplayReport 
     let log_path = local_base.join("memory").join("log.md");
     let mut recent_summaries = Vec::new();
     if log_path.exists()
-        && let Ok(content) = fs::read_to_string(&log_path) {
-            let limit_n = limit.unwrap_or(3);
-            let mut entries: Vec<String> = content
-                .split("\n## ")
-                .filter(|s| !s.trim().is_empty())
-                .map(|s| s.trim().to_string())
-                .collect();
-            entries.reverse();
-            recent_summaries = entries.into_iter().take(limit_n).collect();
-        }
+        && let Ok(content) = fs::read_to_string(&log_path)
+    {
+        let limit_n = limit.unwrap_or(3);
+        let mut entries: Vec<String> = content
+            .split("\n## ")
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_string())
+            .collect();
+        entries.reverse();
+        recent_summaries = entries.into_iter().take(limit_n).collect();
+    }
 
     SessionReplayReport {
         modified_files: modified_files.clone(),
@@ -278,18 +306,27 @@ pub fn run_replay(limit: Option<usize>, json: bool) {
     println!("           HEALD BLACKBOX SESSION REPLAY TELEMETRY                 ");
     println!("═══════════════════════════════════════════════════════════════════\n");
 
-    println!("📁 Modified / Touched Files ({}):", report.modified_files.len());
+    println!(
+        "📁 Modified / Touched Files ({}):",
+        report.modified_files.len()
+    );
     for f in &report.modified_files {
         println!("  • {}", f);
     }
 
-    println!("\n🏛️  Impacted Architectural Subsystems ({}):", report.affected_features.len());
+    println!(
+        "\n🏛️  Impacted Architectural Subsystems ({}):",
+        report.affected_features.len()
+    );
     for f in &report.affected_features {
         println!("  • {}", f);
     }
 
     if !report.relevant_decisions.is_empty() {
-        println!("\n📜 Touched Architectural Decisions ({}):", report.relevant_decisions.len());
+        println!(
+            "\n📜 Touched Architectural Decisions ({}):",
+            report.relevant_decisions.len()
+        );
         for d in &report.relevant_decisions {
             println!("  • {}", d);
         }

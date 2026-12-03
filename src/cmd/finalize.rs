@@ -1,28 +1,52 @@
 use chrono::Utc;
 use std::io::Read;
+use std::path::Path;
+
+/// Returns true if we are inside a Git repo and the working tree has no uncommitted changes.
+pub fn is_read_only_session() -> bool {
+    if !Path::new(".git").exists() {
+        return false;
+    }
+    match std::process::Command::new("git")
+        .args(["status", "--porcelain"])
+        .output()
+    {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().is_empty(),
+        _ => false,
+    }
+}
 
 pub fn run(summary: Option<&str>, stdin: bool) {
     let local_base = std::env::current_dir().unwrap_or_default().join(".heald");
-    
-    // Auto-init if local workspace doesn't exist
-    if !local_base.exists() {
-        crate::cmd::init::run(false);
-    }
-    
-    let memory_dir = local_base.join("memory");
-    let log_path = memory_dir.join("log.md");
 
     let mut body = String::new();
     if let Some(s) = summary {
         body = s.to_string();
     } else if stdin {
-        std::io::stdin().read_to_string(&mut body).unwrap_or_default();
+        std::io::stdin()
+            .read_to_string(&mut body)
+            .unwrap_or_default();
     }
 
     if body.trim().is_empty() {
-        eprintln!("ERROR (Heald): You must provide a summary! Example: heald finalize --summary \"What I did...\"");
+        eprintln!(
+            "ERROR (Heald): You must provide a summary! Example: heald finalize --summary \"What I did...\""
+        );
         std::process::exit(1);
     }
+
+    if is_read_only_session() {
+        println!("Read-only / no-change session detected; skipping finalize writes.");
+        return;
+    }
+
+    // Auto-init if local workspace doesn't exist
+    if !local_base.exists() {
+        crate::cmd::init::run(false);
+    }
+
+    let memory_dir = local_base.join("memory");
+    let log_path = memory_dir.join("log.md");
 
     let timestamp = Utc::now().to_rfc3339();
     let entry = format!("\n## Session {}\n\n{}\n", timestamp, body);
@@ -33,9 +57,13 @@ pub fn run(summary: Option<&str>, stdin: bool) {
         std::fs::write(&log_path, content).unwrap();
     } else {
         std::fs::create_dir_all(&memory_dir).unwrap();
-        std::fs::write(&log_path, format!("---\ntype: log\n---\n# Memory Log\n{}", entry)).unwrap();
+        std::fs::write(
+            &log_path,
+            format!("---\ntype: log\n---\n# Memory Log\n{}", entry),
+        )
+        .unwrap();
     }
-    
+
     // 1. Auto-learn: associate modified files from this session with the summary
     crate::cmd::learn::auto_learn_from_git(&body);
 

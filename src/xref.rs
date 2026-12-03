@@ -1,6 +1,6 @@
-use std::path::{Path, PathBuf};
 use crate::okf::Document;
 use chrono::{DateTime, Utc};
+use std::path::{Path, PathBuf};
 
 pub struct Reference {
     pub title: String,
@@ -13,7 +13,9 @@ pub fn get_memory_docs(local_base: &Path) -> Vec<(PathBuf, Document)> {
     let memory_dir = local_base.join("memory");
     let mut docs = Vec::new();
     if memory_dir.exists() {
-        let walker = walkdir::WalkDir::new(&memory_dir).into_iter().filter_map(|e| e.ok());
+        let walker = walkdir::WalkDir::new(&memory_dir)
+            .into_iter()
+            .filter_map(|e| e.ok());
         for entry in walker {
             let path = entry.path();
             if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("md") {
@@ -21,20 +23,24 @@ pub fn get_memory_docs(local_base: &Path) -> Vec<(PathBuf, Document)> {
                     continue;
                 }
                 if let Ok(doc) = Document::from_file(path)
-                    && path.file_name().and_then(|n| n.to_str()) != Some("index.md") &&
-                       path.file_name().and_then(|n| n.to_str()) != Some("log.md") {
-                        docs.push((path.to_path_buf(), doc));
-                    }
+                    && path.file_name().and_then(|n| n.to_str()) != Some("index.md")
+                    && path.file_name().and_then(|n| n.to_str()) != Some("log.md")
+                {
+                    docs.push((path.to_path_buf(), doc));
+                }
             }
         }
-
     }
     // Sort by timestamp descending
     docs.sort_by(|a, b| {
         let ts_a = a.1.frontmatter.timestamp.as_deref().unwrap_or("");
         let ts_b = b.1.frontmatter.timestamp.as_deref().unwrap_or("");
-        let a_time = DateTime::parse_from_rfc3339(ts_a).map(|dt| dt.with_timezone(&Utc)).unwrap_or_else(|_| Utc::now());
-        let b_time = DateTime::parse_from_rfc3339(ts_b).map(|dt| dt.with_timezone(&Utc)).unwrap_or_else(|_| Utc::now());
+        let a_time = DateTime::parse_from_rfc3339(ts_a)
+            .map(|dt| dt.with_timezone(&Utc))
+            .unwrap_or_else(|_| Utc::now());
+        let b_time = DateTime::parse_from_rfc3339(ts_b)
+            .map(|dt| dt.with_timezone(&Utc))
+            .unwrap_or_else(|_| Utc::now());
         b_time.cmp(&a_time)
     });
     docs
@@ -42,7 +48,7 @@ pub fn get_memory_docs(local_base: &Path) -> Vec<(PathBuf, Document)> {
 
 pub fn normalize_path(path: &str) -> String {
     let path = path.replace("\\", "/");
-    
+
     path.strip_prefix("./").unwrap_or(&path).to_string()
 }
 
@@ -66,8 +72,8 @@ pub fn extract_referenced_paths(content: &str) -> Vec<String> {
     let mut paths = Vec::new();
     let re = regex::Regex::new(r"(?:^|[\s`'\(])([~a-zA-Z0-9_\-\./\\]+\.[a-zA-Z0-9_\-]+)").unwrap();
     let code_extensions = [
-        "rs", "ts", "tsx", "js", "jsx", "py", "go", "rb", "c", "cpp", "h", "hpp",
-        "toml", "json", "yaml", "yml", "sql", "sh", "css", "scss", "html", "vue", "svelte", "proto",
+        "rs", "ts", "tsx", "js", "jsx", "py", "go", "rb", "c", "cpp", "h", "hpp", "toml", "json",
+        "yaml", "yml", "sql", "sh", "css", "scss", "html", "vue", "svelte", "proto",
     ];
     for cap in re.captures_iter(content) {
         let matched = &cap[1];
@@ -84,7 +90,10 @@ pub fn extract_referenced_paths(content: &str) -> Vec<String> {
         if norm.ends_with(".md") {
             continue;
         }
-        let ext = Path::new(&norm).extension().and_then(|s| s.to_str()).unwrap_or("");
+        let ext = Path::new(&norm)
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
         if code_extensions.contains(&ext) && !paths.contains(&norm) {
             paths.push(norm);
         }
@@ -92,17 +101,32 @@ pub fn extract_referenced_paths(content: &str) -> Vec<String> {
     paths
 }
 
-
 pub fn find_references(docs: &[(PathBuf, Document)], file_path: &str) -> Vec<Reference> {
     let mut refs = Vec::new();
     let norm = normalize_path(file_path);
     for (doc_path, doc) in docs {
         if let Some(snippet) = extract_snippet(&doc.content, &norm) {
-            let doc_filename = doc_path.file_name().unwrap_or_default().to_string_lossy().to_string();
-            let title = doc.frontmatter.title.clone().unwrap_or_else(|| doc_filename.clone());
-            let timestamp = doc.frontmatter.timestamp.clone().unwrap_or_else(|| "".to_string());
+            let doc_filename = doc_path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            let title = doc
+                .frontmatter
+                .title
+                .clone()
+                .unwrap_or_else(|| doc_filename.clone());
+            let timestamp = doc
+                .frontmatter
+                .timestamp
+                .clone()
+                .unwrap_or_else(|| "".to_string());
             // simplify timestamp to just date for display
-            let ts = if timestamp.len() >= 10 { timestamp[..10].to_string() } else { timestamp };
+            let ts = if timestamp.len() >= 10 {
+                timestamp[..10].to_string()
+            } else {
+                timestamp
+            };
             refs.push(Reference {
                 title,
                 timestamp: ts,
@@ -148,11 +172,15 @@ pub fn rebuild_memory_index(local_base: &Path) {
             } else {
                 "-".to_string()
             };
-            let tags = doc.frontmatter.tags.as_ref()
+            let tags = doc
+                .frontmatter
+                .tags
+                .as_ref()
                 .map(|t| t.join(", "))
                 .unwrap_or_else(|| "-".to_string());
 
-            let first_line = doc.content
+            let first_line = doc
+                .content
                 .lines()
                 .find(|l| !l.trim().is_empty())
                 .unwrap_or("")
@@ -179,10 +207,7 @@ pub fn rebuild_memory_index(local_base: &Path) {
         }
     }
 
-    let full_content = format!(
-        "---\ntype: summary\ntitle: \"Memory Index\"\n---\n{}",
-        body
-    );
+    let full_content = format!("---\ntype: summary\ntitle: \"Memory Index\"\n---\n{}", body);
 
     if let Err(e) = std::fs::write(&index_path, full_content) {
         eprintln!("Failed to write index.md: {}", e);

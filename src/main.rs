@@ -16,6 +16,12 @@ enum Commands {
         #[arg(long)]
         global: bool,
     },
+    /// Print compact (~300-500 token) session-start card (build/test/lint + key invariants)
+    Prime,
+    /// Locate exact file and start-end line ranges for a symbol or query
+    Locate { query: String },
+    /// Refresh code navigation index and validate bundle + symbol drift
+    Validate,
     /// Compile canonical rules/skills into harness-specific format
     Sync {
         #[arg(long)]
@@ -149,9 +155,7 @@ pub enum SkillCommands {
         local: bool,
     },
     /// Search installed skills by keyword or trigger
-    Search {
-        query: String,
-    },
+    Search { query: String },
     /// Install or add a skill from a local file or markdown text
     #[command(alias = "add")]
     Install {
@@ -163,9 +167,7 @@ pub enum SkillCommands {
         global: bool,
     },
     /// Show detailed info and content of a skill
-    Info {
-        name: String,
-    },
+    Info { name: String },
 }
 
 pub mod bm25;
@@ -177,6 +179,23 @@ fn main() {
     let cli = Cli::parse();
     match &cli.command {
         Commands::Init { global } => cmd::init::run(*global),
+        Commands::Prime => cmd::prime::run(),
+        Commands::Locate { query } => cmd::learn::run_locate(query),
+        Commands::Validate => {
+            let root = std::env::current_dir().unwrap_or_default();
+            let local_base = root.join(".heald");
+            if local_base.exists() {
+                let kb = cmd::learn::load_or_refresh_knowledge(&root, &local_base);
+                println!(
+                    "Refreshed navigation index ({} files).",
+                    kb.file_index.len()
+                );
+            }
+            cmd::doctor::run();
+            if local_base.exists() {
+                cmd::drift::run(false, false);
+            }
+        }
         Commands::Sync { harness, all } => cmd::sync::run(harness.as_deref(), *all),
         Commands::Context {
             harness,
@@ -191,17 +210,38 @@ fn main() {
             let is_intent = *strict_intent || task.is_some() || intent.is_some();
             cmd::context::run(harness, *budget, effective_query, *compact, is_intent);
         }
-        Commands::Remember { r#type, title, body, tags, stdin } => {
-            cmd::remember::run(r#type, title, body.as_deref(), tags.as_deref(), *stdin)
-        }
+        Commands::Remember {
+            r#type,
+            title,
+            body,
+            tags,
+            stdin,
+        } => cmd::remember::run(r#type, title, body.as_deref(), tags.as_deref(), *stdin),
         Commands::Finalize { summary, stdin } => cmd::finalize::run(summary.as_deref(), *stdin),
         Commands::Compact { dry_run } => cmd::compact::run(*dry_run),
-        Commands::Clean { auto, dry_run, force, threshold } => {
-            cmd::clean::run(*auto, *dry_run, *force, *threshold)
-        }
-        Commands::Learn { query, scan, record, feature, files, notes, json } => {
-            cmd::learn::run(query.as_deref(), *scan, *record, feature.as_deref(), files.as_deref(), notes.as_deref(), *json)
-        }
+        Commands::Clean {
+            auto,
+            dry_run,
+            force,
+            threshold,
+        } => cmd::clean::run(*auto, *dry_run, *force, *threshold),
+        Commands::Learn {
+            query,
+            scan,
+            record,
+            feature,
+            files,
+            notes,
+            json,
+        } => cmd::learn::run(
+            query.as_deref(),
+            *scan,
+            *record,
+            feature.as_deref(),
+            files.as_deref(),
+            notes.as_deref(),
+            *json,
+        ),
         Commands::Doctor => cmd::doctor::run(),
         Commands::Drift { fix, json } => cmd::drift::run(*fix, *json),
         Commands::Forget { query, yes } => cmd::forget::run(query, *yes),
@@ -214,4 +254,3 @@ fn main() {
         Commands::Replay { limit, json } => cmd::preflight::run_replay(*limit, *json),
     }
 }
-

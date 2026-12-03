@@ -80,6 +80,24 @@ pub fn validate_memory_integrity(local_base: &Path, project_root: &Path) -> (boo
             .to_string();
         let doc_title = doc.frontmatter.effective_title().to_string();
 
+        // 0. Check for fixture docs left in active memory store
+        let is_fixture_kind = doc
+            .frontmatter
+            .kind
+            .as_deref()
+            .is_some_and(|k| k.eq_ignore_ascii_case("fixture"));
+        let is_fixture_name = doc_filename.starts_with("test-")
+            || doc_filename.starts_with("orphan-")
+            || doc_filename.starts_with("duplicate-test")
+            || doc_filename.starts_with("mcp-stdio-test");
+        if is_fixture_kind || is_fixture_name {
+            println!(
+                "WARNING (Fixture in Active Store): '{}' appears to be a test fixture; move it to .heald/memory/archive/",
+                doc_filename
+            );
+            warnings_count += 1;
+        }
+
         // 1. Check markdown link targets [text](target)
         for cap in link_regex.captures_iter(&doc.content) {
             let target = &cap[2];

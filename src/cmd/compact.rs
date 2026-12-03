@@ -1,8 +1,8 @@
+use crate::okf::Document;
+use chrono::{DateTime, Utc};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use chrono::{DateTime, Utc};
-use crate::okf::Document;
 
 pub fn run(dry_run: bool) {
     let local_base = std::env::current_dir().unwrap_or_default().join(".heald");
@@ -45,7 +45,10 @@ pub fn compact_logs(memory_dir: &Path, dry_run: bool) {
 
     let (cleaned_log, entries_compacted) = process_log_content(&content);
     if entries_compacted > 0 {
-        println!("  - Consolidated {} log entries (removed duplicates)", entries_compacted);
+        println!(
+            "  - Consolidated {} log entries (removed duplicates)",
+            entries_compacted
+        );
         if !dry_run {
             let _ = fs::write(&log_path, cleaned_log);
         }
@@ -133,8 +136,12 @@ pub fn compact_memories(local_base: &Path, _memory_dir: &Path, archive_dir: &Pat
             group.sort_by(|a, b| {
                 let ts_a = a.1.frontmatter.timestamp.as_deref().unwrap_or("");
                 let ts_b = b.1.frontmatter.timestamp.as_deref().unwrap_or("");
-                let a_time = DateTime::parse_from_rfc3339(ts_a).map(|dt| dt.with_timezone(&Utc)).unwrap_or_else(|_| Utc::now());
-                let b_time = DateTime::parse_from_rfc3339(ts_b).map(|dt| dt.with_timezone(&Utc)).unwrap_or_else(|_| Utc::now());
+                let a_time = DateTime::parse_from_rfc3339(ts_a)
+                    .map(|dt| dt.with_timezone(&Utc))
+                    .unwrap_or_else(|_| Utc::now());
+                let b_time = DateTime::parse_from_rfc3339(ts_b)
+                    .map(|dt| dt.with_timezone(&Utc))
+                    .unwrap_or_else(|_| Utc::now());
                 b_time.cmp(&a_time)
             });
 
@@ -157,11 +164,14 @@ pub fn compact_memories(local_base: &Path, _memory_dir: &Path, archive_dir: &Pat
     for (path, title) in &to_archive {
         let file_name = path.file_name().unwrap_or_default();
         let target = archive_dir.join(file_name);
-        println!("  - Archiving superseded memory doc '{}' -> {}", title, target.display());
-        if !dry_run
-            && let Err(e) = fs::rename(path, &target) {
-                eprintln!("    Failed to move {}: {}", path.display(), e);
-            }
+        println!(
+            "  - Archiving superseded memory doc '{}' -> {}",
+            title,
+            target.display()
+        );
+        if !dry_run && let Err(e) = fs::rename(path, &target) {
+            eprintln!("    Failed to move {}: {}", path.display(), e);
+        }
     }
 }
 
