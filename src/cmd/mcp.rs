@@ -721,6 +721,9 @@ fn finalize_session(summary: &str) -> Result<String, String> {
     if summary.trim().is_empty() {
         return Err("Summary cannot be empty".to_string());
     }
+    if !crate::cmd::finalize::is_project_workspace() {
+        return Ok("Not a project workspace; skipping finalize writes.".to_string());
+    }
     if crate::cmd::finalize::is_read_only_session() {
         return Ok("Read-only / no-change session detected; skipping finalize writes.".to_string());
     }

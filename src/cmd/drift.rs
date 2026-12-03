@@ -64,8 +64,14 @@ const IGNORED_IDENTIFIERS: &[&str] = &[
 pub fn detect_drift(local_base: &Path, project_root: &Path) -> Vec<DriftItem> {
     let mut items = Vec::new();
 
-    // 1. Load or refresh codebase symbols using learn engine
-    let kb = crate::cmd::learn::load_or_refresh_knowledge(project_root, local_base);
+    if crate::cmd::learn::find_project_root(project_root).is_none() {
+        return items;
+    }
+
+    // 1. Use cached symbols only. A read-only `heald context` call must never
+    // trigger a fresh (potentially unbounded) codebase scan.
+    let kb = crate::cmd::learn::load_knowledge(local_base)
+        .unwrap_or_else(crate::cmd::learn::empty_knowledge);
 
     let mut symbols_by_name: HashMap<String, Vec<SymbolLocation>> = HashMap::new();
     let mut symbols_by_file: HashMap<String, HashSet<String>> = HashMap::new();
@@ -100,7 +106,11 @@ pub fn detect_drift(local_base: &Path, project_root: &Path) -> Vec<DriftItem> {
 
     // Also collect all files on disk under project_root
     let mut all_files_on_disk: HashSet<String> = HashSet::new();
-    let walker = ignore::WalkBuilder::new(project_root).hidden(false).build();
+    let walker = ignore::WalkBuilder::new(project_root)
+        .hidden(true)
+        .max_depth(Some(crate::cmd::learn::MAX_SCAN_DEPTH))
+        .filter_entry(|entry| !crate::cmd::learn::is_scan_excluded(entry.path()))
+        .build();
     for entry in walker.flatten() {
         if entry.path().is_file()
             && let Ok(rel) = entry.path().strip_prefix(project_root)
@@ -373,6 +383,9 @@ pub fn run(fix: bool, json_output: bool) {
         std::process::exit(1);
     }
 
+    // Only the explicit `heald drift` command refreshes the navigation index;
+    // `heald context` and `heald doctor` use the cached index.
+    let _ = crate::cmd::learn::load_or_refresh_knowledge(&project_root, &local_base);
     let drift_items = detect_drift(&local_base, &project_root);
 
     if json_output {

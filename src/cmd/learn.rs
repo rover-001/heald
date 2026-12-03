@@ -3,8 +3,89 @@ use crate::xref::normalize_path;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
+
+/// Bounds for codebase scans. A heald command can run from any directory
+/// (including a home directory), so scans must never walk an unbounded tree.
+pub const MAX_SCAN_DEPTH: usize = 6;
+const MAX_SCAN_FILES: usize = 1500;
+const MAX_SCAN_FILE_BYTES: u64 = 2_000_000;
+
+const PROJECT_MARKERS: &[&str] = &[
+    "Cargo.toml",
+    "package.json",
+    "pyproject.toml",
+    "go.mod",
+    "pom.xml",
+    "Gemfile",
+    "build.gradle",
+    "build.gradle.kts",
+    ".git",
+];
+
+/// Directories that must be pruned before walking, not after reading every entry.
+pub fn is_scan_excluded(path: &Path) -> bool {
+    path.components().any(|component| {
+        matches!(
+            component.as_os_str().to_str(),
+            Some(
+                ".git"
+                    | ".heald"
+                    | "node_modules"
+                    | "target"
+                    | "dist"
+                    | ".cache"
+                    | ".local"
+                    | ".cargo"
+                    | ".rustup"
+                    | ".npm"
+                    | ".pnpm-store"
+                    | ".venv"
+                    | "venv"
+                    | "__pycache__"
+                    | "vendor"
+                    | ".output"
+                    | ".next"
+                    | ".convex"
+            )
+        )
+    })
+}
+
+/// Find the nearest project root at or above `start`; `None` for non-project
+/// directories such as a home directory.
+pub fn find_project_root(start: &Path) -> Option<PathBuf> {
+    let mut candidate = Some(start);
+    for _ in 0..8 {
+        let dir = candidate?;
+        if PROJECT_MARKERS
+            .iter()
+            .any(|marker| dir.join(marker).exists())
+        {
+            return Some(dir.to_path_buf());
+        }
+        // A local .heald bundle marks a workspace, but the home directory's
+        // .heald is the global rules store, not a project root.
+        if dirs::home_dir().as_deref() != Some(dir) && dir.join(".heald").is_dir() {
+            return Some(dir.to_path_buf());
+        }
+        if dir.parent() == Some(dir) {
+            break;
+        }
+        candidate = dir.parent();
+    }
+    None
+}
+
+pub fn empty_knowledge() -> KnowledgeBase {
+    KnowledgeBase {
+        last_scanned: String::new(),
+        features: Vec::new(),
+        file_index: HashMap::new(),
+        workflows: Vec::new(),
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SymbolInfo {
@@ -596,13 +677,28 @@ pub fn scan_codebase(root: &Path) -> KnowledgeBase {
     let mut feature_groups: HashMap<String, Vec<LearnedFile>> = HashMap::new();
     let mut file_index = HashMap::new();
 
-    let walker = ignore::WalkBuilder::new(root).hidden(false).build();
+    let walker = ignore::WalkBuilder::new(root)
+        .hidden(true)
+        .max_depth(Some(MAX_SCAN_DEPTH))
+        .filter_entry(|entry| !is_scan_excluded(entry.path()))
+        .build();
 
+    let mut scanned_files = 0usize;
     for entry in walker.flatten() {
+        if scanned_files >= MAX_SCAN_FILES {
+            break;
+        }
         let path = entry.path();
-        if !path.is_file() {
+        if !path.is_file() || is_scan_excluded(path) {
             continue;
         }
+        if fs::metadata(path)
+            .map(|meta| meta.len() > MAX_SCAN_FILE_BYTES)
+            .unwrap_or(true)
+        {
+            continue;
+        }
+        scanned_files += 1;
 
         let path_str = path.to_string_lossy();
         if path_str.contains("/.git/")
@@ -726,6 +822,9 @@ pub fn load_knowledge(local_base: &Path) -> Option<KnowledgeBase> {
 
 /// Load knowledge base and automatically refresh if any indexed file is stale or missing.
 pub fn load_or_refresh_knowledge(root: &Path, local_base: &Path) -> KnowledgeBase {
+    if find_project_root(root).is_none() {
+        return empty_knowledge();
+    }
     if let Some(kb) = load_knowledge(local_base) {
         let mut stale = false;
         'outer: for feat in &kb.features {
@@ -983,6 +1082,9 @@ pub fn query_knowledge<'a>(kb: &'a KnowledgeBase, query: &str) -> Vec<QueryMatch
 /// Auto-learn: detect modified files from working-tree git status and record workflow guidance.
 pub fn auto_learn_from_git(summary: &str) {
     let root = std::env::current_dir().unwrap_or_default();
+    if find_project_root(&root).is_none() {
+        return;
+    }
     let local_base = root.join(".heald");
     if !local_base.exists() {
         return;
@@ -1206,6 +1308,56 @@ pub fn run_locate(query: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn unique_temp_dir(prefix: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        std::env::temp_dir().join(format!("{}-{}-{}", prefix, std::process::id(), nanos))
+    }
+
+    #[test]
+    fn test_find_project_root() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert_eq!(find_project_root(repo).as_deref(), Some(repo));
+
+        let temp = unique_temp_dir("heald-nonproject-");
+        fs::create_dir_all(&temp).unwrap();
+        assert_eq!(find_project_root(&temp), None);
+        fs::remove_dir_all(&temp).unwrap();
+    }
+
+    #[test]
+    fn test_scan_excluded_dirs() {
+        assert!(is_scan_excluded(Path::new("/home/rover/.cache/foo.rs")));
+        assert!(is_scan_excluded(Path::new("/repo/node_modules/foo.ts")));
+        assert!(!is_scan_excluded(Path::new("/repo/src/main.rs")));
+    }
+
+    #[test]
+    fn test_scan_codebase_prunes_hidden_dirs() {
+        let temp = unique_temp_dir("heald-scan-");
+        let src = temp.join("src");
+        let cache = temp.join(".cache");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(temp.join("Cargo.toml"), "[package]\n").unwrap();
+        fs::write(src.join("main.rs"), "pub fn alpha() {}\n").unwrap();
+        fs::write(cache.join("hidden.rs"), "pub fn beta() {}\n").unwrap();
+
+        let kb = scan_codebase(&temp);
+        let names: Vec<String> = kb
+            .features
+            .iter()
+            .flat_map(|feature| feature.files.iter())
+            .flat_map(|file| file.symbols.iter().map(|symbol| symbol.name.clone()))
+            .collect();
+        assert!(names.iter().any(|name| name == "alpha"));
+        assert!(!names.iter().any(|name| name == "beta"));
+
+        fs::remove_dir_all(&temp).unwrap();
+    }
 
     #[test]
     fn test_classify_layer() {

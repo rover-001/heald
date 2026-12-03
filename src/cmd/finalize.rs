@@ -3,6 +3,12 @@ use std::io::Read;
 use std::path::Path;
 
 /// Returns true if we are inside a Git repo and the working tree has no uncommitted changes.
+/// True when the current directory is inside a detectable project workspace.
+pub fn is_project_workspace() -> bool {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    crate::cmd::learn::find_project_root(&cwd).is_some()
+}
+
 pub fn is_read_only_session() -> bool {
     if !Path::new(".git").exists() {
         return false;
@@ -33,6 +39,11 @@ pub fn run(summary: Option<&str>, stdin: bool) {
             "ERROR (Heald): You must provide a summary! Example: heald finalize --summary \"What I did...\""
         );
         std::process::exit(1);
+    }
+
+    if !is_project_workspace() {
+        println!("Not a project workspace; skipping finalize writes.");
+        return;
     }
 
     if is_read_only_session() {

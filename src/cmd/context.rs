@@ -235,7 +235,9 @@ pub fn assemble_context(
     }
 
     // Compact drift warning if budget allows
-    if current_chars + 90 <= budget_chars {
+    if current_chars + 90 <= budget_chars
+        && local_base.join("knowledge").join("features.json").exists()
+    {
         let drift_items = crate::cmd::drift::detect_drift(local_base, root);
         if !drift_items.is_empty() {
             let warn = format!(
