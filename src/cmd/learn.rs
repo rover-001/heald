@@ -199,173 +199,393 @@ fn extract_preceding_doc(lines: &[&str], idx: usize) -> Option<String> {
     }
 }
 
-fn extract_signature(line_trimmed: &str) -> String {
-    let sig = line_trimmed
-        .split('{')
-        .next()
-        .unwrap_or(line_trimmed)
-        .trim()
-        .trim_end_matches(':')
-        .trim();
-    sig.chars().take(120).collect()
+fn node_text<'a>(content: &'a str, node: tree_sitter::Node) -> &'a str {
+    node.utf8_text(content.as_bytes()).unwrap_or("")
 }
 
-fn find_brace_end_line(lines: &[&str], start_idx: usize) -> usize {
-    let mut depth: i32 = 0;
-    let mut seen_open = false;
+fn extract_ast_signature(content: &str, node: tree_sitter::Node) -> Option<String> {
+    let raw = node_text(content, node);
+    let head = raw.split('{').next().unwrap_or(raw);
+    let first_part = head.lines().next().unwrap_or(head).trim();
+    let cleaned = first_part
+        .trim_end_matches(':')
+        .trim_end_matches("=>")
+        .trim();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned.chars().take(120).collect())
+    }
+}
 
-    for (offset, line) in lines[start_idx..].iter().enumerate() {
-        for ch in line.chars() {
-            if ch == '{' {
-                depth += 1;
-                seen_open = true;
-            } else if ch == '}' {
-                depth -= 1;
-                if seen_open && depth <= 0 {
-                    return start_idx + offset + 1;
+fn extract_python_docstring(content: &str, def_node: tree_sitter::Node) -> Option<String> {
+    let body = def_node.child_by_field_name("body")?;
+    let mut cursor = body.walk();
+    if let Some(child) = body.named_children(&mut cursor).next()
+        && child.kind() == "expression_statement"
+    {
+        let mut inner = child.walk();
+        for expr in child.named_children(&mut inner) {
+            if expr.kind() == "string" {
+                let raw = node_text(content, expr)
+                    .trim()
+                    .trim_start_matches("\"\"\"")
+                    .trim_end_matches("\"\"\"")
+                    .trim_start_matches("'''")
+                    .trim_end_matches("'''")
+                    .trim_matches('"')
+                    .trim_matches('\'')
+                    .trim();
+                if !raw.is_empty() {
+                    return Some(
+                        raw.lines()
+                            .next()
+                            .unwrap_or(raw)
+                            .trim()
+                            .chars()
+                            .take(160)
+                            .collect(),
+                    );
                 }
             }
         }
-        // Single-line statement without braces (e.g., arrow fn or semicolon)
-        if !seen_open && (line.trim().ends_with(';') || (offset > 0 && line.trim().is_empty())) {
-            return start_idx + offset + 1;
-        }
     }
-    start_idx + 1
+    None
 }
 
-fn find_python_end_line(lines: &[&str], start_idx: usize) -> usize {
-    let base_indent = lines[start_idx]
-        .chars()
-        .take_while(|c| c.is_whitespace())
-        .count();
-    let mut last_non_empty = start_idx + 1;
-    for (offset, line) in lines[start_idx + 1..].iter().enumerate() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let indent = line.chars().take_while(|c| c.is_whitespace()).count();
-        if indent <= base_indent {
-            break;
-        }
-        last_non_empty = start_idx + 1 + offset + 1;
+fn js_ts_symbol_kind(name: &str, is_jsx: bool) -> &'static str {
+    if name.starts_with("use")
+        && name.len() > 3
+        && name.chars().nth(3).is_some_and(|c| c.is_uppercase())
+    {
+        "Hook"
+    } else if (is_jsx || name.chars().next().is_some_and(|c| c.is_uppercase()))
+        && name.chars().next().is_some_and(|c| c.is_uppercase())
+    {
+        "Component"
+    } else {
+        "Function"
     }
-    last_non_empty
 }
 
-/// Extract symbols (functions, hooks, components, queries, types) with end_line, signature, and doc.
+fn collect_rust_ast(
+    node: tree_sitter::Node,
+    content: &str,
+    lines: &[&str],
+    out: &mut Vec<SymbolInfo>,
+) {
+    match node.kind() {
+        "function_item" => {
+            if let Some(name_node) = node.child_by_field_name("name") {
+                let start = node.start_position().row + 1;
+                let end = node.end_position().row + 1;
+                out.push(SymbolInfo {
+                    name: node_text(content, name_node).to_string(),
+                    kind: "Function".to_string(),
+                    line: start,
+                    end_line: Some(end),
+                    signature: extract_ast_signature(content, node),
+                    doc: extract_preceding_doc(lines, start - 1),
+                });
+            }
+            return;
+        }
+        "struct_item" | "enum_item" | "trait_item" => {
+            if let Some(name_node) = node.child_by_field_name("name") {
+                let start = node.start_position().row + 1;
+                let end = node.end_position().row + 1;
+                out.push(SymbolInfo {
+                    name: node_text(content, name_node).to_string(),
+                    kind: "Type".to_string(),
+                    line: start,
+                    end_line: Some(end),
+                    signature: extract_ast_signature(content, node),
+                    doc: extract_preceding_doc(lines, start - 1),
+                });
+            }
+            return;
+        }
+        _ => {}
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        collect_rust_ast(child, content, lines, out);
+    }
+}
+
+fn collect_python_ast(
+    node: tree_sitter::Node,
+    content: &str,
+    lines: &[&str],
+    out: &mut Vec<SymbolInfo>,
+) {
+    match node.kind() {
+        "function_definition" => {
+            if let Some(name_node) = node.child_by_field_name("name") {
+                let start = node.start_position().row + 1;
+                let end = node.end_position().row + 1;
+                let doc = extract_python_docstring(content, node)
+                    .or_else(|| extract_preceding_doc(lines, start - 1));
+                out.push(SymbolInfo {
+                    name: node_text(content, name_node).to_string(),
+                    kind: "Function".to_string(),
+                    line: start,
+                    end_line: Some(end),
+                    signature: extract_ast_signature(content, node),
+                    doc,
+                });
+            }
+            return;
+        }
+        "class_definition" => {
+            if let Some(name_node) = node.child_by_field_name("name") {
+                let start = node.start_position().row + 1;
+                let end = node.end_position().row + 1;
+                let doc = extract_python_docstring(content, node)
+                    .or_else(|| extract_preceding_doc(lines, start - 1));
+                out.push(SymbolInfo {
+                    name: node_text(content, name_node).to_string(),
+                    kind: "Class".to_string(),
+                    line: start,
+                    end_line: Some(end),
+                    signature: extract_ast_signature(content, node),
+                    doc,
+                });
+            }
+            if let Some(body) = node.child_by_field_name("body") {
+                let mut cursor = body.walk();
+                for child in body.named_children(&mut cursor) {
+                    collect_python_ast(child, content, lines, out);
+                }
+            }
+            return;
+        }
+        _ => {}
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        collect_python_ast(child, content, lines, out);
+    }
+}
+
+fn collect_go_ast(
+    node: tree_sitter::Node,
+    content: &str,
+    lines: &[&str],
+    out: &mut Vec<SymbolInfo>,
+) {
+    match node.kind() {
+        "function_declaration" | "method_declaration" => {
+            if let Some(name_node) = node.child_by_field_name("name") {
+                let start = node.start_position().row + 1;
+                let end = node.end_position().row + 1;
+                out.push(SymbolInfo {
+                    name: node_text(content, name_node).to_string(),
+                    kind: "Function".to_string(),
+                    line: start,
+                    end_line: Some(end),
+                    signature: extract_ast_signature(content, node),
+                    doc: extract_preceding_doc(lines, start - 1),
+                });
+            }
+            return;
+        }
+        "type_spec" => {
+            if let Some(name_node) = node.child_by_field_name("name") {
+                let start = node.start_position().row + 1;
+                let end = node.end_position().row + 1;
+                out.push(SymbolInfo {
+                    name: node_text(content, name_node).to_string(),
+                    kind: "Type".to_string(),
+                    line: start,
+                    end_line: Some(end),
+                    signature: extract_ast_signature(content, node),
+                    doc: extract_preceding_doc(lines, start - 1),
+                });
+            }
+            return;
+        }
+        _ => {}
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        collect_go_ast(child, content, lines, out);
+    }
+}
+
+fn collect_js_ts_ast(
+    node: tree_sitter::Node,
+    content: &str,
+    lines: &[&str],
+    is_jsx: bool,
+    out: &mut Vec<SymbolInfo>,
+) {
+    match node.kind() {
+        "function_declaration" | "generator_function_declaration" => {
+            if let Some(name_node) = node.child_by_field_name("name") {
+                let name = node_text(content, name_node).to_string();
+                let start = node.start_position().row + 1;
+                let end = node.end_position().row + 1;
+                out.push(SymbolInfo {
+                    kind: js_ts_symbol_kind(&name, is_jsx).to_string(),
+                    name,
+                    line: start,
+                    end_line: Some(end),
+                    signature: extract_ast_signature(content, node),
+                    doc: extract_preceding_doc(lines, start - 1),
+                });
+            }
+            return;
+        }
+        "class_declaration" => {
+            if let Some(name_node) = node.child_by_field_name("name") {
+                let start = node.start_position().row + 1;
+                let end = node.end_position().row + 1;
+                out.push(SymbolInfo {
+                    name: node_text(content, name_node).to_string(),
+                    kind: "Class".to_string(),
+                    line: start,
+                    end_line: Some(end),
+                    signature: extract_ast_signature(content, node),
+                    doc: extract_preceding_doc(lines, start - 1),
+                });
+            }
+            if let Some(body) = node.child_by_field_name("body") {
+                let mut cursor = body.walk();
+                for child in body.named_children(&mut cursor) {
+                    if child.kind() == "method_definition"
+                        && let Some(mname) = child.child_by_field_name("name")
+                    {
+                        let start = child.start_position().row + 1;
+                        let end = child.end_position().row + 1;
+                        out.push(SymbolInfo {
+                            name: node_text(content, mname).to_string(),
+                            kind: "Function".to_string(),
+                            line: start,
+                            end_line: Some(end),
+                            signature: extract_ast_signature(content, child),
+                            doc: extract_preceding_doc(lines, start - 1),
+                        });
+                    }
+                }
+            }
+            return;
+        }
+        "interface_declaration" | "type_alias_declaration" | "enum_declaration" => {
+            if let Some(name_node) = node.child_by_field_name("name") {
+                let start = node.start_position().row + 1;
+                let end = node.end_position().row + 1;
+                out.push(SymbolInfo {
+                    name: node_text(content, name_node).to_string(),
+                    kind: "Type".to_string(),
+                    line: start,
+                    end_line: Some(end),
+                    signature: extract_ast_signature(content, node),
+                    doc: extract_preceding_doc(lines, start - 1),
+                });
+            }
+            return;
+        }
+        "lexical_declaration" | "variable_declaration" => {
+            let decl_start = node.start_position().row + 1;
+            let decl_end = node.end_position().row + 1;
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                if child.kind() == "variable_declarator"
+                    && let Some(name_node) = child.child_by_field_name("name")
+                    && let Some(val_node) = child.child_by_field_name("value")
+                {
+                    let name = node_text(content, name_node).to_string();
+                    let vk = val_node.kind();
+                    if vk == "arrow_function" || vk == "function_expression" || vk == "function" {
+                        out.push(SymbolInfo {
+                            kind: js_ts_symbol_kind(&name, is_jsx).to_string(),
+                            name,
+                            line: decl_start,
+                            end_line: Some(decl_end),
+                            signature: extract_ast_signature(content, node),
+                            doc: extract_preceding_doc(lines, decl_start - 1),
+                        });
+                    } else if vk == "call_expression" {
+                        let call_txt = node_text(content, val_node);
+                        let kind = if call_txt.starts_with("mutation(")
+                            || call_txt.starts_with("internalMutation(")
+                        {
+                            Some("Mutation")
+                        } else if call_txt.starts_with("query(")
+                            || call_txt.starts_with("internalQuery(")
+                        {
+                            Some("Query")
+                        } else if call_txt.starts_with("action(")
+                            || call_txt.starts_with("internalAction(")
+                        {
+                            Some("Action")
+                        } else {
+                            None
+                        };
+                        if let Some(k) = kind {
+                            out.push(SymbolInfo {
+                                name,
+                                kind: k.to_string(),
+                                line: decl_start,
+                                end_line: Some(decl_end),
+                                signature: extract_ast_signature(content, node),
+                                doc: extract_preceding_doc(lines, decl_start - 1),
+                            });
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        _ => {}
+    }
+
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        collect_js_ts_ast(child, content, lines, is_jsx, out);
+    }
+}
+
+/// Extract symbols (functions, hooks, components, queries, types) using tree-sitter ASTs.
 pub fn extract_symbols(content: &str, file_ext: &str) -> Vec<SymbolInfo> {
-    let mut symbols = Vec::new();
+    let mut parser = tree_sitter::Parser::new();
+    let language: tree_sitter::Language = match file_ext {
+        "rs" => tree_sitter_rust::LANGUAGE.into(),
+        "py" => tree_sitter_python::LANGUAGE.into(),
+        "go" => tree_sitter_go::LANGUAGE.into(),
+        "js" | "jsx" => tree_sitter_javascript::LANGUAGE.into(),
+        "ts" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+        "tsx" => tree_sitter_typescript::LANGUAGE_TSX.into(),
+        _ => return Vec::new(),
+    };
 
-    let re_ts_fn = regex::Regex::new(r"export\s+(?:async\s+)?function\s+([a-zA-Z0-9_]+)").unwrap();
-    let re_ts_const_fn =
-        regex::Regex::new(r"export\s+const\s+([a-zA-Z0-9_]+)\s*=\s*(?:async\s*)?\(").unwrap();
-    let re_ts_convex = regex::Regex::new(r"export\s+const\s+([a-zA-Z0-9_]+)\s*=\s*(?:internalM|m|q|internalQ|a|internalA)(?:utation|uery|ction)\(").unwrap();
-    let re_ts_component =
-        regex::Regex::new(r"export\s+(?:default\s+)?function\s+([A-Z][a-zA-Z0-9_]+)").unwrap();
-    let re_regular_fn =
-        regex::Regex::new(r"^(?:async\s+)?function\s+([a-zA-Z0-9_]+)\s*\(").unwrap();
+    if parser.set_language(&language).is_err() {
+        return Vec::new();
+    }
 
-    let re_rust_fn =
-        regex::Regex::new(r"(?:pub(?:\([^\)]+\))?\s+)?(?:async\s+)?fn\s+([a-zA-Z0-9_]+)").unwrap();
-    let re_rust_struct =
-        regex::Regex::new(r"(?:pub(?:\([^\)]+\))?\s+)?(?:struct|enum|trait)\s+([a-zA-Z0-9_]+)")
-            .unwrap();
-
-    let re_py_fn = regex::Regex::new(r"^\s*(?:async\s+)?def\s+([a-zA-Z0-9_]+)\s*\(").unwrap();
-    let re_py_class = regex::Regex::new(r"^\s*class\s+([a-zA-Z0-9_]+)").unwrap();
-
-    let re_go_fn = regex::Regex::new(r"^func\s+(?:\([^\)]+\)\s+)?([a-zA-Z0-9_]+)\s*\(").unwrap();
+    let Some(tree) = parser.parse(content, None) else {
+        return Vec::new();
+    };
 
     let lines: Vec<&str> = content.lines().collect();
+    let mut symbols = Vec::new();
+    let root = tree.root_node();
 
-    for (idx, line) in lines.iter().enumerate() {
-        let line_num = idx + 1;
-        let line_trimmed = line.trim();
-
-        let mut push_brace_sym = |name: String, kind: &str| {
-            let end = find_brace_end_line(&lines, idx);
-            symbols.push(SymbolInfo {
-                name,
-                kind: kind.to_string(),
-                line: line_num,
-                end_line: Some(end),
-                signature: Some(extract_signature(line_trimmed)),
-                doc: extract_preceding_doc(&lines, idx),
-            });
-        };
-
-        if matches!(file_ext, "ts" | "tsx" | "js" | "jsx") {
-            if let Some(cap) = re_ts_convex.captures(line_trimmed) {
-                let kind = if line_trimmed.contains("mutation") {
-                    "Mutation"
-                } else if line_trimmed.contains("query") {
-                    "Query"
-                } else {
-                    "Action"
-                };
-                push_brace_sym(cap[1].to_string(), kind);
-            } else if let Some(cap) = re_ts_fn.captures(line_trimmed) {
-                let name = cap[1].to_string();
-                let kind = if name.starts_with("use") {
-                    "Hook"
-                } else if name.chars().next().is_some_and(|c| c.is_uppercase()) {
-                    "Component"
-                } else {
-                    "Function"
-                };
-                push_brace_sym(name, kind);
-            } else if let Some(cap) = re_ts_const_fn.captures(line_trimmed) {
-                let name = cap[1].to_string();
-                let kind = if name.starts_with("use") {
-                    "Hook"
-                } else if name.chars().next().is_some_and(|c| c.is_uppercase()) {
-                    "Component"
-                } else {
-                    "Function"
-                };
-                push_brace_sym(name, kind);
-            } else if let Some(cap) = re_ts_component.captures(line_trimmed) {
-                push_brace_sym(cap[1].to_string(), "Component");
-            } else if let Some(cap) = re_regular_fn.captures(line_trimmed) {
-                let name = cap[1].to_string();
-                if name.starts_with("use") {
-                    push_brace_sym(name, "Hook");
-                }
-            }
-        } else if file_ext == "rs" {
-            if let Some(cap) = re_rust_fn.captures(line_trimmed) {
-                push_brace_sym(cap[1].to_string(), "Function");
-            } else if let Some(cap) = re_rust_struct.captures(line_trimmed) {
-                push_brace_sym(cap[1].to_string(), "Type");
-            }
-        } else if file_ext == "py" {
-            if let Some(cap) = re_py_fn.captures(line) {
-                let end = find_python_end_line(&lines, idx);
-                symbols.push(SymbolInfo {
-                    name: cap[1].to_string(),
-                    kind: "Function".to_string(),
-                    line: line_num,
-                    end_line: Some(end),
-                    signature: Some(extract_signature(line_trimmed)),
-                    doc: extract_preceding_doc(&lines, idx),
-                });
-            } else if let Some(cap) = re_py_class.captures(line) {
-                let end = find_python_end_line(&lines, idx);
-                symbols.push(SymbolInfo {
-                    name: cap[1].to_string(),
-                    kind: "Class".to_string(),
-                    line: line_num,
-                    end_line: Some(end),
-                    signature: Some(extract_signature(line_trimmed)),
-                    doc: extract_preceding_doc(&lines, idx),
-                });
-            }
-        } else if file_ext == "go"
-            && let Some(cap) = re_go_fn.captures(line)
-        {
-            push_brace_sym(cap[1].to_string(), "Function");
+    match file_ext {
+        "rs" => collect_rust_ast(root, content, &lines, &mut symbols),
+        "py" => collect_python_ast(root, content, &lines, &mut symbols),
+        "go" => collect_go_ast(root, content, &lines, &mut symbols),
+        "js" | "jsx" | "ts" | "tsx" => {
+            collect_js_ts_ast(
+                root,
+                content,
+                &lines,
+                file_ext == "jsx" || file_ext == "tsx",
+                &mut symbols,
+            );
         }
+        _ => {}
     }
 
     symbols
@@ -1037,5 +1257,74 @@ mod tests {
                 .contains("pub fn run_clean")
         );
         assert_eq!(symbols[1].name, "KnowledgeBase");
+    }
+
+    #[test]
+    fn test_extract_symbols_python() {
+        let code = "class AuthService:\n    \"\"\"Handle auth.\"\"\"\n    def verify_user(self, uid: str) -> bool:\n        return True\n\ndef standalone_fn(x: int) -> int:\n    return x + 1\n";
+        let symbols = extract_symbols(code, "py");
+        assert_eq!(symbols.len(), 3);
+        assert_eq!(symbols[0].name, "AuthService");
+        assert_eq!(symbols[0].kind, "Class");
+        assert_eq!(symbols[0].line, 1);
+        assert_eq!(symbols[0].end_line, Some(4));
+        assert_eq!(symbols[0].doc.as_deref(), Some("Handle auth."));
+        assert_eq!(symbols[1].name, "verify_user");
+        assert_eq!(symbols[1].line, 3);
+        assert_eq!(symbols[1].end_line, Some(4));
+        assert_eq!(symbols[2].name, "standalone_fn");
+        assert_eq!(symbols[2].line, 6);
+        assert_eq!(symbols[2].end_line, Some(7));
+    }
+
+    #[test]
+    fn test_extract_symbols_go() {
+        let code = "package main\n\ntype Server struct {\n    Port int\n}\n\nfunc (s *Server) Start() error {\n    return nil\n}\n\nfunc Helper() int {\n    return 42\n}\n";
+        let symbols = extract_symbols(code, "go");
+        assert_eq!(symbols.len(), 3);
+        assert_eq!(symbols[0].name, "Server");
+        assert_eq!(symbols[0].kind, "Type");
+        assert_eq!(symbols[0].line, 3);
+        assert_eq!(symbols[0].end_line, Some(5));
+        assert_eq!(symbols[1].name, "Start");
+        assert_eq!(symbols[1].line, 7);
+        assert_eq!(symbols[1].end_line, Some(9));
+        assert_eq!(symbols[2].name, "Helper");
+        assert_eq!(symbols[2].line, 11);
+        assert_eq!(symbols[2].end_line, Some(13));
+    }
+
+    #[test]
+    fn test_extract_symbols_js_jsx_tsx() {
+        let js_code = "export function fetchItems() {\n  return [];\n}\nconst useCounter = () => {\n  return 0;\n};\n";
+        let js_syms = extract_symbols(js_code, "js");
+        assert_eq!(js_syms.len(), 2);
+        assert_eq!(js_syms[0].name, "fetchItems");
+        assert_eq!(js_syms[0].line, 1);
+        assert_eq!(js_syms[0].end_line, Some(3));
+        assert_eq!(js_syms[1].name, "useCounter");
+        assert_eq!(js_syms[1].kind, "Hook");
+        assert_eq!(js_syms[1].line, 4);
+        assert_eq!(js_syms[1].end_line, Some(6));
+
+        let jsx_code = "export function CardView() {\n  return <div />;\n}\n";
+        let jsx_syms = extract_symbols(jsx_code, "jsx");
+        assert_eq!(jsx_syms.len(), 1);
+        assert_eq!(jsx_syms[0].name, "CardView");
+        assert_eq!(jsx_syms[0].kind, "Component");
+        assert_eq!(jsx_syms[0].line, 1);
+        assert_eq!(jsx_syms[0].end_line, Some(3));
+
+        let tsx_code = "export interface Props { id: string }\nexport function UserBadge(p: Props) {\n  return <span>{p.id}</span>;\n}\n";
+        let tsx_syms = extract_symbols(tsx_code, "tsx");
+        assert_eq!(tsx_syms.len(), 2);
+        assert_eq!(tsx_syms[0].name, "Props");
+        assert_eq!(tsx_syms[0].kind, "Type");
+        assert_eq!(tsx_syms[0].line, 1);
+        assert_eq!(tsx_syms[0].end_line, Some(1));
+        assert_eq!(tsx_syms[1].name, "UserBadge");
+        assert_eq!(tsx_syms[1].kind, "Component");
+        assert_eq!(tsx_syms[1].line, 2);
+        assert_eq!(tsx_syms[1].end_line, Some(4));
     }
 }

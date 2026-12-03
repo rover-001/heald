@@ -53,15 +53,13 @@ pub fn build_prime_card(root: &Path, local_base: &Path) -> String {
 
     for (_, doc) in filtered.into_iter().take(3) {
         let title = doc.frontmatter.effective_title();
-        let snippet = doc
+        let raw_line = doc
             .content
             .lines()
             .map(|l| l.trim())
             .find(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("---"))
-            .unwrap_or("")
-            .chars()
-            .take(120)
-            .collect::<String>();
+            .unwrap_or("");
+        let snippet = truncate_at_boundary(raw_line, 140);
         if snippet.is_empty() {
             invariants.push(format!("- **{}**", title));
         } else {
@@ -88,6 +86,26 @@ pub fn build_prime_card(root: &Path, local_base: &Path) -> String {
     );
 
     out
+}
+
+fn truncate_at_boundary(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let slice: String = trimmed.chars().take(max_chars).collect();
+    // Prefer sentence boundary ('. ') if it keeps a meaningful prefix
+    if let Some(pos) = slice.rfind(". ")
+        && pos >= max_chars / 3
+    {
+        return slice[..=pos].to_string();
+    }
+    // Fall back to clause/word boundary + ellipsis
+    let cut = slice
+        .rfind([',', ';', ' '])
+        .filter(|&p| p >= max_chars / 3)
+        .unwrap_or(slice.len());
+    format!("{}...", slice[..cut].trim_end_matches([',', ';', ' ']))
 }
 
 pub fn run() {

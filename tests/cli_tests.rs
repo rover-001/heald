@@ -792,6 +792,56 @@ fn test_drift_line_numbers_and_orphan_consistency() {
     assert!(s.contains("OrphanPath"));
 }
 
+#[test]
+fn test_ast_locate_all_seven_languages() {
+    let ws = TestWorkspace::new("ast-7-langs");
+    ws.write_src(
+        "src/lib.rs",
+        "pub fn rust_entry() {\n    println!(\"ok\");\n}\n",
+    );
+    ws.write_src("pkg/worker.py", "def py_worker(x):\n    return x * 2\n");
+    ws.write_src("cmd/server.go", "package main\nfunc goServe() {\n}\n");
+    ws.write_src(
+        "web/util.js",
+        "export function jsHelper() {\n  return 1;\n}\n",
+    );
+    ws.write_src(
+        "web/Widget.jsx",
+        "export function JsxWidget() {\n  return <div />;\n}\n",
+    );
+    ws.write_src(
+        "web/service.ts",
+        "export function tsFetch(id: string): string {\n  return id;\n}\n",
+    );
+    ws.write_src(
+        "web/App.tsx",
+        "export function TsxApp() {\n  return <main />;\n}\n",
+    );
+
+    let checks = [
+        ("rust_entry", "src/lib.rs:L1-L3"),
+        ("py_worker", "pkg/worker.py:L1-L2"),
+        ("goServe", "cmd/server.go:L2-L3"),
+        ("jsHelper", "web/util.js:L1-L3"),
+        ("JsxWidget", "web/Widget.jsx:L1-L3"),
+        ("tsFetch", "web/service.ts:L1-L3"),
+        ("TsxApp", "web/App.tsx:L1-L3"),
+    ];
+
+    for (sym, expected) in checks {
+        let out = ws.cmd().args(["locate", sym]).output().unwrap();
+        assert!(out.status.success());
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            stdout.contains(expected),
+            "expected `{}` in locate output for `{}`:\n{}",
+            expected,
+            sym,
+            stdout
+        );
+    }
+}
+
 // Keep unused Path import suppressed if needed
 #[allow(dead_code)]
 fn _touch_path(_p: &Path) {}
