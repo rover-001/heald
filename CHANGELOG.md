@@ -7,6 +7,22 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.6.0] — 2026-12-23
+
+### Added
+- **Local incremental code graph (`src/graph.rs`)** for Rust, TypeScript/TSX, and JavaScript/JSX — extracts `imports`, `calls`, and `extends` edges using existing `tree-sitter` grammars with zero new dependencies.
+- **Human-edit-proof freshness engine** — uses `git status --porcelain -u` plus `(mtime, size, fnv1a)` hashing to re-index only added/modified files, prune deleted files, tag uncommitted nodes/edges as `[DIRTY]`, persist atomically to `.heald/knowledge/graph.json`, and emit signature-change drift warnings.
+- **Multi-crate Cargo workspace resolution** — resolves `crate::` paths relative to the owning crate's `src/` directory.
+- **One-shot `heald explore <query>` CLI and `heald_explore` MCP tool** — returns exact definitions, bounded callers/callees, impacted tests, linked OKF memory decisions, and freshness/drift status within a token budget.
+- **`heald graph sync [--full]` and `heald graph stats` commands**.
+
+### Changed
+- `heald preflight` now uses the incremental code graph for real edge-based blast-radius coupling instead of full codebase rescans and folder grouping.
+- `heald hook on-checkout` now runs incremental graph refresh on branch switches.
+- Bumped `MAX_SCAN_DEPTH` from `6` to `10` so deeply nested workspace modules are indexed (excluded directories remain pruned first).
+
+---
+
 ## [0.1.3] — 2026-08-15
 
 ### Added

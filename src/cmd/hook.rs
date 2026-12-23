@@ -223,10 +223,15 @@ pub fn handle_on_checkout(_prev_head: Option<&str>, _new_head: Option<&str>, fla
         && let Some(branch) = current_git_branch()
     {
         println!(
-            "Heald: Switched to branch '{}'. Synchronizing memory routing...",
+            "Heald: Switched to branch '{}'. Synchronizing memory routing and code graph...",
             branch
         );
         crate::cmd::sync::run(None, true);
+        let root = std::env::current_dir().unwrap_or_default();
+        let local_base = root.join(".heald");
+        if local_base.exists() {
+            let _ = crate::graph::refresh_graph(&root, &local_base, false);
+        }
     }
 }
 

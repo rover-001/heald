@@ -20,6 +20,23 @@ enum Commands {
     Prime,
     /// Locate exact file and start-end line ranges for a symbol or query
     Locate { query: String },
+    /// Explore code graph (definitions, callers, callees, impacted tests, memory links)
+    Explore {
+        query: String,
+        #[arg(long, default_value_t = 2)]
+        depth: usize,
+        #[arg(long, default_value_t = 1200)]
+        budget: usize,
+        #[arg(long, default_value = "both")]
+        direction: String,
+        #[arg(long)]
+        include_tests: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Manage local incremental code graph (Rust, TypeScript, JavaScript)
+    #[command(subcommand)]
+    Graph(graph::GraphCommands),
     /// Refresh code navigation index and validate bundle + symbol drift
     Validate,
     /// Compile canonical rules/skills into harness-specific format
@@ -172,6 +189,7 @@ pub enum SkillCommands {
 
 pub mod bm25;
 pub mod cmd;
+pub mod graph;
 pub mod okf;
 pub mod xref;
 
@@ -181,6 +199,15 @@ fn main() {
         Commands::Init { global } => cmd::init::run(*global),
         Commands::Prime => cmd::prime::run(),
         Commands::Locate { query } => cmd::learn::run_locate(query),
+        Commands::Explore {
+            query,
+            depth,
+            budget,
+            direction,
+            include_tests,
+            json,
+        } => graph::run_explore_cmd(query, *depth, *budget, direction, *include_tests, *json),
+        Commands::Graph(graph_cmd) => graph::run_graph_cmd(graph_cmd),
         Commands::Validate => {
             let root = std::env::current_dir().unwrap_or_default();
             let local_base = root.join(".heald");

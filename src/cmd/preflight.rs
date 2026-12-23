@@ -45,7 +45,7 @@ pub fn generate_preflight_reports(paths: &[String]) -> Vec<PreflightReport> {
     let project_root = std::env::current_dir().unwrap_or_default();
 
     let docs = get_memory_docs(local_base);
-    let kb = crate::cmd::learn::scan_codebase(&project_root);
+    let (graph, _) = crate::graph::refresh_graph(&project_root, local_base, false);
 
     let mut reports = Vec::new();
 
@@ -75,20 +75,8 @@ pub fn generate_preflight_reports(paths: &[String]) -> Vec<PreflightReport> {
             })
             .collect();
 
-        // 2. Coupled files from same feature
-        let coupled_files: Vec<String> = kb
-            .features
-            .iter()
-            .find(|f| f.name == feature)
-            .map(|f| {
-                f.files
-                    .iter()
-                    .filter(|fl| fl.path != norm)
-                    .map(|fl| fl.path.clone())
-                    .take(5)
-                    .collect()
-            })
-            .unwrap_or_default();
+        // 2. Coupled files from code graph edges (real imports/calls/extends)
+        let coupled_files: Vec<String> = crate::graph::coupled_files_for_path(&graph, &norm, 6);
 
         // 3. Exported symbols
         let ext = Path::new(&norm)

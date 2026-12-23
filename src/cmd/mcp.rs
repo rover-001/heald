@@ -198,6 +198,21 @@ fn get_tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "heald_explore",
+            "description": "One-shot code graph + memory explorer (Rust, TypeScript, JavaScript). Returns exact definitions, callers/callees/imports, impacted tests, linked memory decisions, and incremental freshness/signature-drift status.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Symbol name, file::symbol, or file path to explore." },
+                    "depth": { "type": "integer", "description": "Max traversal depth (1-5, default 2)." },
+                    "budget": { "type": "integer", "description": "Max approximate token budget (default 1200)." },
+                    "direction": { "type": "string", "enum": ["both", "callers", "callees"], "description": "Graph traversal direction (default 'both')." },
+                    "include_tests": { "type": "boolean", "description": "Include test files inside caller traversal (default false; test files are always listed in impacted_tests)." }
+                },
+                "required": ["query"]
+            }
+        }),
+        json!({
             "name": "heald_locate",
             "description": "Locate exact file paths, start-end line ranges, signatures, and docstrings for a symbol or query.",
             "inputSchema": {
@@ -441,6 +456,35 @@ pub fn handle_tool_call(name: &str, args: &Value) -> Result<String, String> {
             let root = std::env::current_dir().unwrap_or_default();
             let local_base = root.join(".heald");
             Ok(crate::cmd::prime::build_prime_card(&root, &local_base))
+        }
+        "heald_explore" => {
+            let query = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing required 'query'")?;
+            let depth = args
+                .get("depth")
+                .and_then(|v| v.as_u64())
+                .map(|d| d as usize)
+                .unwrap_or(2);
+            let budget = args
+                .get("budget")
+                .and_then(|v| v.as_u64())
+                .map(|b| b as usize)
+                .unwrap_or(1200);
+            let direction = args
+                .get("direction")
+                .and_then(|v| v.as_str())
+                .map(crate::graph::ExploreDirection::parse)
+                .unwrap_or(crate::graph::ExploreDirection::Both);
+            let include_tests = args
+                .get("include_tests")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let root = std::env::current_dir().unwrap_or_default();
+            let local_base = root.join(".heald");
+            let res = crate::graph::explore(&root, &local_base, query, depth, direction, include_tests);
+            Ok(crate::graph::format_explore_result(&res, budget))
         }
         "heald_locate" => {
             let query = args

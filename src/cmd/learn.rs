@@ -8,9 +8,9 @@ use std::time::UNIX_EPOCH;
 
 /// Bounds for codebase scans. A heald command can run from any directory
 /// (including a home directory), so scans must never walk an unbounded tree.
-pub const MAX_SCAN_DEPTH: usize = 6;
-const MAX_SCAN_FILES: usize = 1500;
-const MAX_SCAN_FILE_BYTES: u64 = 2_000_000;
+pub const MAX_SCAN_DEPTH: usize = 10;
+pub(crate) const MAX_SCAN_FILES: usize = 1500;
+pub(crate) const MAX_SCAN_FILE_BYTES: u64 = 2_000_000;
 
 const PROJECT_MARKERS: &[&str] = &[
     "Cargo.toml",
@@ -135,7 +135,7 @@ pub struct WorkflowGuide {
     pub updated_at: String,
 }
 
-fn fnv1a_hex(bytes: &[u8]) -> String {
+pub(crate) fn fnv1a_hex(bytes: &[u8]) -> String {
     let mut hash: u64 = 0xcbf29ce484222325;
     for &b in bytes {
         hash ^= b as u64;
@@ -144,7 +144,7 @@ fn fnv1a_hex(bytes: &[u8]) -> String {
     format!("{:016x}", hash)
 }
 
-fn file_mtime_secs(path: &Path) -> Option<u64> {
+pub(crate) fn file_mtime_secs(path: &Path) -> Option<u64> {
     fs::metadata(path)
         .ok()
         .and_then(|m| m.modified().ok())
