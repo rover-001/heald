@@ -873,7 +873,6 @@ pub fn load_or_refresh_knowledge(root: &Path, local_base: &Path) -> KnowledgeBas
 
 /// Locate exact file & start-end line ranges for a symbol, signature, or file query.
 pub fn locate_symbol(root: &Path, local_base: &Path, query: &str) -> String {
-    let kb = load_or_refresh_knowledge(root, local_base);
     let q_lower = query.trim().to_lowercase();
     let q_tokens = tokenize(query);
 
@@ -885,39 +884,57 @@ pub fn locate_symbol(root: &Path, local_base: &Path, query: &str) -> String {
         sym: SymbolInfo,
     }
 
+    let score_symbol = |path: &str, layer: &str, sym: &SymbolInfo, hits: &mut Vec<Hit>| {
+        let path_lower = path.to_lowercase();
+        let name_lower = sym.name.to_lowercase();
+        let sig_lower = sym.signature.as_deref().unwrap_or("").to_lowercase();
+        let mut score = 0;
+        if name_lower == q_lower {
+            score += 100;
+        } else if name_lower.starts_with(&q_lower) {
+            score += 60;
+        } else if name_lower.contains(&q_lower) {
+            score += 40;
+        }
+        for t in &q_tokens {
+            if name_lower.contains(t) {
+                score += 15;
+            }
+            if path_lower.contains(t) {
+                score += 8;
+            }
+            if sig_lower.contains(t) {
+                score += 5;
+            }
+        }
+        if score > 0 {
+            hits.push(Hit {
+                score,
+                path: path.to_string(),
+                layer: layer.to_string(),
+                sym: sym.clone(),
+            });
+        }
+    };
+
+    // Fast path: query the incremental Rust/TS/JS code graph instead of rescanning features.json.
+    let (graph, _) = crate::graph::refresh_graph(root, local_base, false);
     let mut hits: Vec<Hit> = Vec::new();
-    for feat in &kb.features {
-        for file in &feat.files {
-            let path_lower = file.path.to_lowercase();
-            for sym in &file.symbols {
-                let name_lower = sym.name.to_lowercase();
-                let sig_lower = sym.signature.as_deref().unwrap_or("").to_lowercase();
-                let mut score = 0;
-                if name_lower == q_lower {
-                    score += 100;
-                } else if name_lower.starts_with(&q_lower) {
-                    score += 60;
-                } else if name_lower.contains(&q_lower) {
-                    score += 40;
-                }
-                for t in &q_tokens {
-                    if name_lower.contains(t) {
-                        score += 15;
+    for entry in graph.files.values() {
+        for sym in &entry.symbols {
+            score_symbol(&entry.path, &entry.layer, sym, &mut hits);
+        }
+    }
+
+    // Fallback for non-graph languages (e.g., Python/Go) if nothing matched in graph.
+    if hits.is_empty() {
+        let kb = load_or_refresh_knowledge(root, local_base);
+        for feat in &kb.features {
+            for file in &feat.files {
+                if !graph.files.contains_key(&file.path) {
+                    for sym in &file.symbols {
+                        score_symbol(&file.path, &file.layer, sym, &mut hits);
                     }
-                    if path_lower.contains(t) {
-                        score += 8;
-                    }
-                    if sig_lower.contains(t) {
-                        score += 5;
-                    }
-                }
-                if score > 0 {
-                    hits.push(Hit {
-                        score,
-                        path: file.path.clone(),
-                        layer: file.layer.clone(),
-                        sym: sym.clone(),
-                    });
                 }
             }
         }
