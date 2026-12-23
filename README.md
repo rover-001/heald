@@ -10,7 +10,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/built_with-Rust-orange?style=flat-square&logo=rust" alt="Built with Rust">
   <img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="MIT License">
-  <img src="https://img.shields.io/badge/version-0.4.0-teal?style=flat-square" alt="v0.4.0">
+  <img src="https://img.shields.io/badge/version-0.6.0-teal?style=flat-square" alt="v0.6.0">
   <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-purple?style=flat-square" alt="Model Context Protocol">
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey?style=flat-square" alt="Cross-platform">
 </p>
@@ -133,11 +133,16 @@ Add `heald` to your MCP configuration file (e.g. `claude_desktop_config.json` or
 ```
 
 ### Exposed MCP Tools:
-* `heald_recall (query, budget)`: Retrieve project memories, decisions, and manifest filtered by query.
+* `heald_explore (query, depth, budget, direction, include_tests)`: One-shot code graph + memory explorer (Rust, TypeScript, JavaScript) with exact definitions, callers/callees/imports, impacted tests, linked memory decisions, and incremental freshness/signature-drift status.
+* `heald_locate (query)`: Fast symbol lookup backed by the incremental code graph (`Lstart-Lend`, signature, docstring).
+* `heald_prime ()`: Emit a compact session-start card with build/test/lint commands and key invariants.
+* `heald_preflight (path | paths)`: Pre-implementation check with real graph-derived blast radius, symbols, and past decisions.
+* `heald_recall (query, budget)` / `heald_context`: Retrieve project memories, decisions, and manifest filtered by query.
 * `heald_remember (type, title, body, tags)`: Record architectural decisions with structured tags.
 * `heald_forget (query)`: Remove an outdated memory document.
 * `heald_map ()`: Return repository structure with memory cross-references.
 * `heald_blame (path)`: Find memory decisions touching a file or directory.
+* `heald_drift (fix)`: Detect moved/missing symbols and orphan paths in memory docs.
 * `heald_doctor ()`: Run integrity diagnostics across rules, skills, and memory bundles.
 
 ---
@@ -153,8 +158,14 @@ Add `heald` to your MCP configuration file (e.g. `claude_desktop_config.json` or
 | `heald context agents --task "auth" --strict-intent` | Strictly slice memories to matching BM25 results |
 | `heald context agents --relevant "auth"` | Retrieve memories ranked by BM25 query relevance |
 | `heald context agents --budget 2000` | Retrieve context with a custom token budget (default: 2000 tokens) |
-| `heald locate <symbol>` | Locate exact file paths, `Lstart-Lend` line ranges, signatures, and docstrings |
+| `heald explore <query>` | One-shot code graph + memory explorer (Rust, TS/JS) with callers, callees, impacted tests, memory links, and `[DIRTY]`/drift markers |
+| `heald graph sync [--full]` | Incrementally refresh the local code graph (re-indexes only added/modified files, prunes deleted files) |
+| `heald graph stats` | Show code graph stats (files, symbols, edges by kind, exact vs. heuristic, dirty count) |
+| `heald locate <symbol>` | Locate exact file paths, `Lstart-Lend` line ranges, signatures, and docstrings (graph-backed) |
+| `heald preflight <paths...>` | Pre-implementation briefing: past decisions, real graph-derived coupled files, symbols, and hazards |
 | `heald validate` | Refresh stale code navigation entries and run `doctor` + `drift` checks |
+| `heald drift [--fix]` | Detect symbol-level drift and moved/deleted references in memory docs |
+| `heald hook <install\|uninstall\|status>` | Manage Git hooks (`post-checkout` syncs memory & refreshes graph; `pre-commit` runs `doctor`) |
 | `heald remember --type decision --title "..." --body "..." --tags "auth,db"` | Save a tagged memory document |
 | `heald forget <slug_or_title>` | Remove or forget an outdated memory document |
 | `heald compact` | Deduplicate session logs and archive superseded duplicate memories |
@@ -281,6 +292,36 @@ heald clean
 # Consolidate with custom threshold
 heald clean --threshold 15
 ```
+
+---
+
+## Local Incremental Code Graph (`heald explore` & `heald graph`)
+
+Heald includes a zero-config, local-first **code + memory graph** for **Rust**, **TypeScript/TSX**, and **JavaScript/JSX** — built on the existing `tree-sitter` grammars with no cloud database or CI sync required.
+
+Unlike CI-only code graphs that go stale whenever a human edits a file between commits, Heald stays **fresh on every read**:
+
+- **Per-file incremental refresh:** combines `git status --porcelain -u` with `(mtime, size, fnv1a)` hashing to re-parse **only** added or modified files and prune deleted ones. Uncommitted files and edges are tagged `[DIRTY]`.
+- **Signature drift warnings:** flags changed AST signatures immediately on refresh.
+- **Multi-crate Cargo resolution:** resolves `crate::` paths relative to the owning workspace crate's `src/` directory.
+- **Code + memory fusion:** `heald explore` joins graph edges (`imports`, `calls`, `extends`) directly with linked OKF memory decisions and impacted test files in one token-budgeted call.
+- **Atomic cache:** stored in `.heald/knowledge/graph.json` (gitignored via `.heald`) using temp-file write + rename.
+
+```bash
+# Build or incrementally refresh the local code graph
+heald graph sync
+heald graph stats
+
+# One-shot symbol/file exploration (callers, callees, tests, memory links)
+heald explore locate_symbol --depth 2 --budget 1200
+
+# Fast graph-backed symbol lookup
+heald locate set_cli_kill_switch
+```
+
+Measured on a 429-file multi-crate Rust + TS/JS repo (`3,769` symbols, `5,555` edges):
+- **Full scan:** `~1.0 s` · **Cached refresh:** `~26 ms` · **`heald locate`:** `27 ms` · **`heald explore`:** `~31–36 ms`
+- **Token footprint:** `heald explore set_cli_kill_switch` returned `~793 tokens` vs. `~6,954 tokens` for reading the 4 coupled files (**88.6% reduction**).
 
 ---
 
